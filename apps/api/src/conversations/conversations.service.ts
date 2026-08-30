@@ -1,0 +1,391 @@
+import { InjectQueue } from '@nestjs/bullmq';
+import { Injectable, Logger } from '@nestjs/common';
+import { ConversationStatus, MessageStatus, Prisma, Session, SessionStatus } from '@prisma/client';
+import { Queue } from 'bullmq';
+import { DateTime } from 'luxon';
+import { randomInt, randomOf, shuffle } from '../common/random';
+import { clampToWindow, isInsideWindow } from '../common/time-window';
+import { PrismaService } from '../prisma/prisma.service';
+import { PresenceLockService } from './presence-lock.service';
+import { WahaService } from '../waha/waha.service';
+import { MESSAGES_QUEUE, SEND_TURN_JOB, SendTurnJobData } from './queue.constants';
+
+/** Teto de adiamentos por presenca ocupada antes de desistir do turno. */
+const MAX_DEFERRALS = 20;
+
+@Injectable()
+export class ConversationsService {
+  private readonly logger = new Logger(ConversationsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly waha: WahaService,
+    private readonly presence: PresenceLockService,
+    @InjectQueue(MESSAGES_QUEUE) private readonly queue: Queue<SendTurnJobData>,
+  ) {}
+
+  // ------------------------------------------------------------- elegibilidade
+
+  /**
+   * Uma sessao so participa (enviando OU recebendo) quando esta conectada,
+   * habilitada e ja passou do periodo de aquecimento inicial.
+   */
+  isEligible(session: Session, at: Date = new Date()): boolean {
+    if (!session.enabled) return false;
+    if (session.status !== SessionStatus.WORKING) return false;
+    if (session.warmupUntil && session.warmupUntil.getTime() > at.getTime()) return false;
+    return true;
+  }
+
+  /** Define o periodo de aquecimento quando a sessao acabou de conectar. */
+  async markConnected(session: Session): Promise<Session> {
+    if (session.status === SessionStatus.WORKING && session.warmupUntil) return session;
+
+    const minutes = randomInt(session.warmupMinMinutes, session.warmupMaxMinutes);
+    const warmupUntil = new Date(Date.now() + minutes * 60_000);
+    this.logger.log(
+      `Sessao ${session.name} conectada; aquecimento de ${minutes} min (ate ${warmupUntil.toISOString()})`,
+    );
+    return this.prisma.session.update({
+      where: { id: session.id },
+      data: { status: SessionStatus.WORKING, connectedAt: new Date(), warmupUntil },
+    });
+  }
+
+  private async sentTodayCount(session: Session, at: Date): Promise<number> {
+    const dayStart = DateTime.fromJSDate(at, { zone: session.timezone }).startOf('day').toJSDate();
+    return this.prisma.message.count({
+      where: { fromSessionId: session.id, status: MessageStatus.SENT, sentAt: { gte: dayStart } },
+    });
+  }
+
+  // ---------------------------------------------------------------- agendamento
+
+  /**
+   * Quando a sessao `speaker` deve falar: atraso aleatorio dentro da janela de
+   * resposta configurada, depois empurrado para dentro da janela de horario.
+   */
+  private computeSendAt(speaker: Session, from: Date = new Date()): Date {
+    const delayMinutes = randomInt(speaker.replyMinMinutes, speaker.replyMaxMinutes);
+    const raw = new Date(from.getTime() + delayMinutes * 60_000);
+    // fora da janela: joga para a abertura seguinte, com jitter de ate 45 min
+    return clampToWindow(speaker, raw, 45, randomInt);
+  }
+
+  /**
+   * Agenda o proximo turno da conversa. Idempotente: se ja existe uma mensagem
+   * SCHEDULED nessa conversa, nao agenda outra.
+   */
+  async scheduleNextTurn(conversationId: string, from: Date = new Date()): Promise<void> {
+    const conversation = await this.prisma.conversation.findUnique({
+      where: { id: conversationId },
+      include: { script: { include: { lines: true } }, sessionA: true, sessionB: true },
+    });
+    if (!conversation || conversation.status !== ConversationStatus.ACTIVE) return;
+
+    const lines = [...conversation.script.lines].sort((a, b) => a.index - b.index);
+    if (conversation.cursor >= lines.length) {
+      await this.prisma.conversation.update({
+        where: { id: conversation.id },
+        data: { status: ConversationStatus.COMPLETED },
+      });
+      this.logger.log(`Conversa ${conversation.id} concluida (roteiro terminou)`);
+      return;
+    }
+
+    const speakerIsA = conversation.nextSpeakerId === conversation.sessionAId;
+    const speaker = speakerIsA ? conversation.sessionA : conversation.sessionB;
+    const listener = speakerIsA ? conversation.sessionB : conversation.sessionA;
+
+    if (!this.isEligible(speaker, from) || !this.isEligible(listener, from)) {
+      this.logger.debug(`Turno de ${speaker.name} nao agendado: par ainda nao elegivel`);
+      return;
+    }
+
+    const pending = await this.prisma.message.findFirst({
+      where: { conversationId: conversation.id, status: MessageStatus.SCHEDULED },
+    });
+    if (pending) return;
+
+    const sendAt = this.computeSendAt(speaker, from);
+    const line = lines[conversation.cursor];
+
+    const message = await this.prisma.message.create({
+      data: {
+        conversationId: conversation.id,
+        fromSessionId: speaker.id,
+        toSessionId: listener.id,
+        text: line.text,
+        status: MessageStatus.SCHEDULED,
+        scheduledFor: sendAt,
+      },
+    });
+
+    const delay = Math.max(0, sendAt.getTime() - Date.now());
+    await this.queue.add(
+      SEND_TURN_JOB,
+      { conversationId: conversation.id, expectedCursor: conversation.cursor, messageId: message.id },
+      {
+        delay,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 30_000 },
+        removeOnComplete: 500,
+        removeOnFail: 1000,
+      },
+    );
+
+    this.logger.log(
+      `Agendado ${speaker.name} -> ${listener.name} em ${Math.round(delay / 60_000)} min (${sendAt.toISOString()})`,
+    );
+  }
+
+  // --------------------------------------------------------------------- envio
+
+  /** Executado pelo worker quando o atraso expira. */
+  async executeTurn(data: SendTurnJobData): Promise<void> {
+    const conversation = await this.prisma.conversation.findUnique({
+      where: { id: data.conversationId },
+      include: { script: { include: { lines: true } }, sessionA: true, sessionB: true },
+    });
+    const message = await this.prisma.message.findUnique({ where: { id: data.messageId } });
+
+    if (!conversation || !message) return;
+    if (message.status !== MessageStatus.SCHEDULED) return;
+
+    if (conversation.status !== ConversationStatus.ACTIVE || conversation.cursor !== data.expectedCursor) {
+      await this.abortMessage(message.id, 'turno obsoleto');
+      return;
+    }
+
+    const speakerIsA = message.fromSessionId === conversation.sessionAId;
+    const speaker = speakerIsA ? conversation.sessionA : conversation.sessionB;
+    const listener = speakerIsA ? conversation.sessionB : conversation.sessionA;
+    const now = new Date();
+
+    // revalida tudo no envio: o estado pode ter mudado durante a espera
+    if (!this.isEligible(speaker, now) || !this.isEligible(listener, now)) {
+      await this.abortMessage(message.id, 'par deixou de ser elegivel');
+      return;
+    }
+    if (!listener.chatId) {
+      await this.abortMessage(message.id, 'destinatario sem chatId');
+      return;
+    }
+    if (!isInsideWindow(speaker, now)) {
+      await this.rescheduleMessage(message.id, speaker, conversation.id, data.expectedCursor, 'fora da janela');
+      return;
+    }
+    if ((await this.sentTodayCount(speaker, now)) >= speaker.maxMessagesPerDay) {
+      await this.rescheduleMessage(message.id, speaker, conversation.id, data.expectedCursor, 'limite diario', { nextDay: true });
+      return;
+    }
+
+    // tempos humanos: ler a mensagem, depois digitar proporcional ao texto
+    const readingMs = randomInt(2_000, 8_000);
+    const typingMs = Math.min(12_000, Math.max(1_500, message.text.length * 55));
+
+    // A presenca (lido + digitando) e global na conta: so um chat por vez.
+    const lockTtl = readingMs + typingMs + 45_000;
+    const token = await this.presence.acquire(speaker.id, lockTtl);
+    if (!token) {
+      await this.deferTurn(message, speaker, conversation.id, data.expectedCursor);
+      return;
+    }
+
+    try {
+      // marca como lida so agora, dentro do lock: recibo de leitura tambem vaza
+      // para fora do chat e nao pode coincidir com digitacao em outra conversa
+      const incoming = await this.prisma.message.findFirst({
+        where: {
+          conversationId: conversation.id,
+          fromSessionId: listener.id,
+          status: MessageStatus.RECEIVED,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (incoming?.wahaMessageId) {
+        await this.waha.sendSeen(speaker.name, listener.chatId, incoming.wahaMessageId);
+        await new Promise((resolve) => setTimeout(resolve, readingMs));
+      }
+
+      await this.waha.startTyping(speaker.name, listener.chatId);
+      await new Promise((resolve) => setTimeout(resolve, typingMs));
+      await this.waha.stopTyping(speaker.name, listener.chatId);
+
+      const result = await this.waha.sendText(speaker.name, listener.chatId, message.text);
+
+      await this.prisma.$transaction([
+        this.prisma.message.update({
+          where: { id: message.id },
+          data: { status: MessageStatus.SENT, sentAt: new Date(), wahaMessageId: result?.id ?? null },
+        }),
+        this.prisma.conversation.update({
+          where: { id: conversation.id },
+          data: { cursor: conversation.cursor + 1, nextSpeakerId: listener.id, lastMessageAt: new Date() },
+        }),
+      ]);
+
+      this.logger.log(
+        `Enviado ${speaker.name} -> ${listener.name} [${conversation.cursor + 1}/${conversation.script.lines.length}]`,
+      );
+
+      // segura a presenca mais um pouco: ninguem sai de uma conversa e aparece
+      // digitando em outra no mesmo segundo
+      await this.presence.holdFor(speaker.id, token, randomInt(5_000, 20_000));
+    } catch (err) {
+      await this.presence.release(speaker.id, token);
+      await this.prisma.message.update({
+        where: { id: message.id },
+        data: { status: MessageStatus.FAILED, error: String(err) },
+      });
+      throw err;
+    }
+  }
+
+  /**
+   * A sessao esta ocupada em outra conversa: adia o turno alguns minutos em vez
+   * de descartar. O teto de adiamentos evita ficar girando para sempre.
+   */
+  private async deferTurn(
+    message: { id: string; deferrals: number },
+    speaker: Session,
+    conversationId: string,
+    cursor: number,
+  ) {
+    if (message.deferrals >= MAX_DEFERRALS) {
+      await this.abortMessage(message.id, `adiado ${MAX_DEFERRALS} vezes por presenca ocupada`);
+      return;
+    }
+    await this.prisma.message.update({
+      where: { id: message.id },
+      data: { deferrals: { increment: 1 } },
+    });
+    await this.rescheduleMessage(message.id, speaker, conversationId, cursor, 'sessao ocupada em outra conversa', {
+      delayMs: randomInt(45_000, 210_000),
+    });
+  }
+
+  private async abortMessage(messageId: string, reason: string) {
+    this.logger.warn(`Turno cancelado: ${reason}`);
+    await this.prisma.message.update({
+      where: { id: messageId },
+      data: { status: MessageStatus.FAILED, error: reason },
+    });
+  }
+
+  private async rescheduleMessage(
+    messageId: string,
+    speaker: Session,
+    conversationId: string,
+    cursor: number,
+    reason: string,
+    options: { nextDay?: boolean; delayMs?: number } = {},
+  ) {
+    const base = options.nextDay
+      ? DateTime.fromJSDate(new Date(), { zone: speaker.timezone }).plus({ days: 1 }).startOf('day').toJSDate()
+      : new Date(Date.now() + (options.delayMs ?? 0));
+    const sendAt = clampToWindow(speaker, base, 45, randomInt);
+
+    await this.prisma.message.update({ where: { id: messageId }, data: { scheduledFor: sendAt } });
+    await this.queue.add(
+      SEND_TURN_JOB,
+      { conversationId, expectedCursor: cursor, messageId },
+      { delay: Math.max(0, sendAt.getTime() - Date.now()), removeOnComplete: 500, removeOnFail: 1000 },
+    );
+    this.logger.log(`Turno de ${speaker.name} reagendado para ${sendAt.toISOString()} (${reason})`);
+  }
+
+  // ----------------------------------------------------------------- pareamento
+
+  /** Abre uma conversa entre duas sessoes, sorteando um roteiro. */
+  async startConversation(sessionAId: string, sessionBId: string): Promise<string | null> {
+    const scripts = await this.prisma.script.findMany({ select: { id: true } });
+    const script = randomOf(scripts);
+    if (!script) {
+      this.logger.warn('Nenhum roteiro cadastrado; rode o seed do shrek.txt');
+      return null;
+    }
+
+    const conversation = await this.prisma.conversation.create({
+      data: {
+        sessionAId,
+        sessionBId,
+        scriptId: script.id,
+        cursor: 0,
+        nextSpeakerId: sessionAId,
+        status: ConversationStatus.ACTIVE,
+      },
+    });
+    await this.scheduleNextTurn(conversation.id);
+    return conversation.id;
+  }
+
+  /**
+   * Sorteia pares elegiveis e abre novas conversas. Uma sessao participa de no
+   * maximo uma conversa ativa por vez.
+   */
+  async rotatePairs(maxNewConversations = 3): Promise<number> {
+    const now = new Date();
+    const sessions = (await this.prisma.session.findMany({ where: { enabled: true } })).filter(
+      (s) => this.isEligible(s, now) && isInsideWindow(s, now) && !!s.chatId,
+    );
+    if (sessions.length < 2) return 0;
+
+    const active = await this.prisma.conversation.findMany({
+      where: { status: ConversationStatus.ACTIVE },
+      select: { sessionAId: true, sessionBId: true },
+    });
+
+    const pairKey = (a: string, b: string) => [a, b].sort().join(':');
+    const openCount = new Map<string, number>();
+    const activePairs = new Set<string>();
+    for (const c of active) {
+      openCount.set(c.sessionAId, (openCount.get(c.sessionAId) ?? 0) + 1);
+      openCount.set(c.sessionBId, (openCount.get(c.sessionBId) ?? 0) + 1);
+      activePairs.add(pairKey(c.sessionAId, c.sessionBId));
+    }
+
+    // uma sessao pode manter varias conversas abertas; o que nunca se sobrepoe
+    // e a presenca dela, serializada pelo lock na hora do envio
+    const hasRoom = (s: Session) => (openCount.get(s.id) ?? 0) < s.maxConcurrentConversations;
+    const candidates = shuffle(sessions.filter(hasRoom));
+    let created = 0;
+
+    for (let i = 0; i < candidates.length && created < maxNewConversations; i++) {
+      const a = candidates[i];
+      if (!hasRoom(a)) continue;
+
+      for (let j = i + 1; j < candidates.length; j++) {
+        const b = candidates[j];
+        if (!hasRoom(b)) continue;
+        // um par so mantem uma conversa por vez, senao vira enxurrada no mesmo chat
+        if (activePairs.has(pairKey(a.id, b.id))) continue;
+
+        const id = await this.startConversation(a.id, b.id);
+        if (id) {
+          openCount.set(a.id, (openCount.get(a.id) ?? 0) + 1);
+          openCount.set(b.id, (openCount.get(b.id) ?? 0) + 1);
+          activePairs.add(pairKey(a.id, b.id));
+          created++;
+        }
+        break;
+      }
+    }
+
+    if (created) this.logger.log(`Pareamento: ${created} nova(s) conversa(s)`);
+    return created;
+  }
+
+  /**
+   * Retoma turnos que ficaram parados — ex.: a sessao estava em aquecimento ou
+   * fora da janela quando o gatilho chegou.
+   */
+  async resumeStalledConversations(): Promise<void> {
+    const stalled = await this.prisma.conversation.findMany({
+      where: { status: ConversationStatus.ACTIVE, messages: { none: { status: MessageStatus.SCHEDULED } } },
+      select: { id: true },
+      take: 50,
+    });
+    for (const c of stalled) await this.scheduleNextTurn(c.id);
+  }
+}

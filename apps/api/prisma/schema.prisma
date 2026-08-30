@@ -1,0 +1,137 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum SessionStatus {
+  STOPPED
+  STARTING
+  SCAN_QR_CODE
+  WORKING
+  FAILED
+}
+
+enum ConversationStatus {
+  ACTIVE
+  COMPLETED
+  ABORTED
+}
+
+enum MessageStatus {
+  SCHEDULED
+  SENT
+  FAILED
+  RECEIVED
+}
+
+model Session {
+  id           String        @id @default(cuid())
+  name         String        @unique
+  label        String?
+  phone        String?       @unique
+  chatId       String?       @unique
+  status       SessionStatus @default(STOPPED)
+  enabled      Boolean       @default(true)
+
+  windowStart  Int           @default(7)
+  windowEnd    Int           @default(21)
+  timezone     String        @default("America/Sao_Paulo")
+
+  replyMinMinutes Int        @default(1)
+  replyMaxMinutes Int        @default(60)
+
+  warmupMinMinutes Int       @default(10)
+  warmupMaxMinutes Int       @default(25)
+  warmupUntil      DateTime?
+  connectedAt      DateTime?
+
+  maxMessagesPerDay Int      @default(60)
+  // conversas simultaneas por sessao; a presenca segue serializada pelo lock
+  maxConcurrentConversations Int @default(5)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  conversationsAsA Conversation[] @relation("SessionA")
+  conversationsAsB Conversation[] @relation("SessionB")
+  messagesSent     Message[]      @relation("MessageFrom")
+  messagesReceived Message[]      @relation("MessageTo")
+
+  @@index([status, enabled])
+}
+
+model Script {
+  id        String       @id @default(cuid())
+  name      String
+  source    String       @default("shrek.txt")
+  createdAt DateTime     @default(now())
+  lines     ScriptLine[]
+  conversations Conversation[]
+}
+
+model ScriptLine {
+  id       String @id @default(cuid())
+  scriptId String
+  index    Int
+  text     String @db.Text
+  script   Script @relation(fields: [scriptId], references: [id], onDelete: Cascade)
+
+  @@unique([scriptId, index])
+}
+
+model Conversation {
+  id            String             @id @default(cuid())
+  sessionAId    String
+  sessionBId    String
+  scriptId      String
+  cursor        Int                @default(0)
+  nextSpeakerId String
+  status        ConversationStatus @default(ACTIVE)
+  lastMessageAt DateTime?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  sessionA Session   @relation("SessionA", fields: [sessionAId], references: [id])
+  sessionB Session   @relation("SessionB", fields: [sessionBId], references: [id])
+  script   Script    @relation(fields: [scriptId], references: [id])
+  messages Message[]
+
+  @@index([sessionAId, sessionBId, status])
+  @@index([status, lastMessageAt])
+}
+
+model Message {
+  id             String        @id @default(cuid())
+  conversationId String?
+  fromSessionId  String?
+  toSessionId    String?
+  text           String        @db.Text
+  status         MessageStatus
+  wahaMessageId  String?
+  scheduledFor   DateTime?
+  deferrals      Int           @default(0)
+  sentAt         DateTime?
+  error          String?       @db.Text
+  createdAt      DateTime      @default(now())
+
+  conversation Conversation? @relation(fields: [conversationId], references: [id])
+  fromSession  Session?      @relation("MessageFrom", fields: [fromSessionId], references: [id])
+  toSession    Session?      @relation("MessageTo", fields: [toSessionId], references: [id])
+
+  @@index([fromSessionId, sentAt])
+  @@index([conversationId])
+}
+
+model IgnoredMessage {
+  id          String   @id @default(cuid())
+  sessionName String
+  fromChatId  String
+  preview     String   @db.Text
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+}

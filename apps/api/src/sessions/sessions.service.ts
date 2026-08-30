@@ -1,0 +1,115 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Session, SessionStatus } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { WahaService } from '../waha/waha.service';
+import { CreateSessionDto, UpdateSessionDto } from './session.dto';
+
+@Injectable()
+export class SessionsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly waha: WahaService,
+    private readonly config: ConfigService,
+  ) {}
+
+  list() {
+    return this.prisma.session.findMany({ orderBy: { createdAt: 'asc' } });
+  }
+
+  async get(id: string): Promise<Session> {
+    const session = await this.prisma.session.findUnique({ where: { id } });
+    if (!session) throw new NotFoundException('Sessao nao encontrada');
+    return session;
+  }
+
+  async create(dto: CreateSessionDto): Promise<Session> {
+    const existing = await this.prisma.session.findUnique({ where: { name: dto.name } });
+    if (existing) throw new BadRequestException('Ja existe uma sessao com esse nome');
+
+    const session = await this.prisma.session.create({
+      data: {
+        name: dto.name,
+        label: dto.label,
+        timezone: this.config.get<string>('DEFAULT_TIMEZONE', 'America/Sao_Paulo'),
+      },
+    });
+    await this.waha.createSession(dto.name);
+    return this.prisma.session.update({
+      where: { id: session.id },
+      data: { status: SessionStatus.STARTING },
+    });
+  }
+
+  async update(id: string, dto: UpdateSessionDto): Promise<Session> {
+    const current = await this.get(id);
+
+    const replyMin = dto.replyMinMinutes ?? current.replyMinMinutes;
+    const replyMax = dto.replyMaxMinutes ?? current.replyMaxMinutes;
+    if (replyMin > replyMax) throw new BadRequestException('replyMinMinutes deve ser <= replyMaxMinutes');
+
+    const warmupMin = dto.warmupMinMinutes ?? current.warmupMinMinutes;
+    const warmupMax = dto.warmupMaxMinutes ?? current.warmupMaxMinutes;
+    if (warmupMin > warmupMax) throw new BadRequestException('warmupMinMinutes deve ser <= warmupMaxMinutes');
+
+    return this.prisma.session.update({ where: { id }, data: { ...dto } });
+  }
+
+  async start(id: string) {
+    const session = await this.get(id);
+    await this.waha.startSession(session.name);
+    return this.prisma.session.update({ where: { id }, data: { status: SessionStatus.STARTING } });
+  }
+
+  async stop(id: string) {
+    const session = await this.get(id);
+    await this.waha.stopSession(session.name);
+    return this.prisma.session.update({
+      where: { id },
+      data: { status: SessionStatus.STOPPED, warmupUntil: null },
+    });
+  }
+
+  async remove(id: string) {
+    const session = await this.get(id);
+    await this.waha.deleteSession(session.name).catch(() => undefined);
+    await this.prisma.session.delete({ where: { id } });
+    return { ok: true };
+  }
+
+  async qr(id: string) {
+    const session = await this.get(id);
+    return { image: await this.waha.getQrCode(session.name) };
+  }
+
+  /** Reconcilia o estado local com o que o WAHA reporta. */
+  async syncFromWaha() {
+    const remote = await this.waha.listSessions();
+    const byName = new Map(remote.map((s) => [s.name, s]));
+    const local = await this.prisma.session.findMany();
+
+    for (const session of local) {
+      const info = byName.get(session.name);
+      if (!info) continue;
+
+      const status = (SessionStatus as never)[info.status] ?? SessionStatus.STOPPED;
+      const meId = info.me?.id;
+      const phone = meId ? meId.split('@')[0].split(':')[0] : session.phone;
+
+      await this.prisma.session.update({
+        where: { id: session.id },
+        data: {
+          status,
+          phone: phone ?? undefined,
+          chatId: phone ? `${phone}@c.us` : undefined,
+          // conectou fora do webhook: inicia o aquecimento agora
+          ...(status === SessionStatus.WORKING && !session.warmupUntil
+            ? { connectedAt: new Date(), warmupUntil: new Date(Date.now() + session.warmupMinMinutes * 60_000) }
+            : {}),
+          ...(status !== SessionStatus.WORKING ? { warmupUntil: null } : {}),
+        },
+      });
+    }
+    return this.list();
+  }
+}

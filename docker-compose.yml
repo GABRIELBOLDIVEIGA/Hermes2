@@ -1,0 +1,86 @@
+# Hermes2 convive com o stack Hermes e outros nesta maquina.
+# Todas as portas publicadas sao exclusivas deste projeto e ficam em 127.0.0.1
+# (3306, 6379 e 3000 ja pertencem a crm_mysql, chronos-redis e crm_waha).
+name: hermes2
+
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: hermes2-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: hermes2
+      MYSQL_USER: hermes2
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-hermes2}
+    ports: ['127.0.0.1:3309:3306']
+    volumes: ['mysql-data:/var/lib/mysql']
+    healthcheck:
+      test: ['CMD', 'mysqladmin', 'ping', '-h', 'localhost']
+      interval: 10s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: hermes2-redis
+    restart: unless-stopped
+    ports: ['127.0.0.1:6382:6379']
+    volumes: ['redis-data:/data']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      retries: 10
+
+  # WAHA proprio do Hermes2 — separado do hermes_waha (3010), com sessoes,
+  # volume e chave de API independentes.
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: hermes2-waha
+    restart: unless-stopped
+    ports: ['127.0.0.1:3012:3000']
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: GOWS
+      WAHA_API_KEY: ${WAHA_API_KEY:-changeme}
+      WHATSAPP_RESTART_ALL_SESSIONS: 'True'
+    volumes: ['waha-sessions:/app/.sessions']
+
+  api:
+    build:
+      context: ./apps/api
+    container_name: hermes2-api
+    restart: unless-stopped
+    ports: ['127.0.0.1:3333:3333']
+    environment:
+      DATABASE_URL: mysql://hermes2:${MYSQL_PASSWORD:-hermes2}@mysql:3306/hermes2
+      REDIS_HOST: redis
+      REDIS_PORT: '6379'
+      WAHA_BASE_URL: http://waha:3000
+      WAHA_API_KEY: ${WAHA_API_KEY:-changeme}
+      # dentro da rede do compose o WAHA alcanca a API pelo nome do servico,
+      # sem depender de host.docker.internal
+      PUBLIC_WEBHOOK_URL: http://api:3333/webhooks/waha
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:?defina WEBHOOK_SECRET no .env}
+      PORT: '3333'
+      DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-America/Sao_Paulo}
+      SCRIPT_SOURCE: /app/shrek.txt
+    volumes:
+      # o corpus fica fora da imagem: trocar o roteiro nao exige rebuild
+      - ./shrek.txt:/app/shrek.txt:ro
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      waha: { condition: service_started }
+
+  web:
+    build:
+      context: ./apps/web
+    container_name: hermes2-web
+    restart: unless-stopped
+    ports: ['127.0.0.1:5175:80']
+    depends_on:
+      api: { condition: service_started }
+
+volumes:
+  mysql-data:
+  redis-data:
+  waha-sessions:
