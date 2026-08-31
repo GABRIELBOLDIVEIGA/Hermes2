@@ -93,7 +93,9 @@ export class ConversationsService {
       return;
     }
 
-    const speakerIsA = conversation.nextSpeakerId === conversation.sessionAId;
+    // quem fala vem da propria linha: falas longas viram varias mensagens
+    // seguidas do mesmo interlocutor, entao nao da para alternar por indice
+    const speakerIsA = lines[conversation.cursor].speaker === 0;
     const speaker = speakerIsA ? conversation.sessionA : conversation.sessionB;
     const listener = speakerIsA ? conversation.sessionB : conversation.sessionA;
 
@@ -208,25 +210,63 @@ export class ConversationsService {
         await new Promise((resolve) => setTimeout(resolve, readingMs));
       }
 
-      await this.waha.startTyping(speaker.name, listener.chatId);
-      await new Promise((resolve) => setTimeout(resolve, typingMs));
-      await this.waha.stopTyping(speaker.name, listener.chatId);
+      const result = await this.typeAndSend(speaker, listener, message.text, typingMs);
+      await this.prisma.message.update({
+        where: { id: message.id },
+        data: { status: MessageStatus.SENT, sentAt: new Date(), wahaMessageId: result?.id ?? null },
+      });
 
-      const result = await this.waha.sendText(speaker.name, listener.chatId, message.text);
+      // Falas longas viraram varias mensagens seguidas do mesmo interlocutor.
+      // Elas saem na MESMA janela de presenca: sair do lock entre elas deixaria
+      // outra conversa se intrometer no meio da fala.
+      const lines = [...conversation.script.lines].sort((a, b) => a.index - b.index);
+      const speakerIndex = lines[conversation.cursor].speaker;
+      let cursor = conversation.cursor + 1;
+      let sentInBurst = 1;
 
-      await this.prisma.$transaction([
-        this.prisma.message.update({
-          where: { id: message.id },
-          data: { status: MessageStatus.SENT, sentAt: new Date(), wahaMessageId: result?.id ?? null },
-        }),
-        this.prisma.conversation.update({
-          where: { id: conversation.id },
-          data: { cursor: conversation.cursor + 1, nextSpeakerId: listener.id, lastMessageAt: new Date() },
-        }),
-      ]);
+      while (cursor < lines.length && lines[cursor].speaker === speakerIndex) {
+        const sentToday = await this.sentTodayCount(speaker, new Date());
+        if (sentToday >= speaker.maxMessagesPerDay) break;
+
+        // pausa curta entre mensagens da mesma fala
+        await new Promise((resolve) => setTimeout(resolve, randomInt(1_200, 4_000)));
+
+        const text = lines[cursor].text;
+        const extraTyping = Math.min(12_000, Math.max(1_500, text.length * 55));
+        await this.presence.holdFor(speaker.id, token, extraTyping + 45_000);
+
+        const extra = await this.typeAndSend(speaker, listener, text, extraTyping);
+        await this.prisma.message.create({
+          data: {
+            conversationId: conversation.id,
+            fromSessionId: speaker.id,
+            toSessionId: listener.id,
+            text,
+            status: MessageStatus.SENT,
+            wahaMessageId: extra?.id ?? null,
+            sentAt: new Date(),
+          },
+        });
+        cursor++;
+        sentInBurst++;
+      }
+
+      const nextSpeaker =
+        cursor < lines.length && lines[cursor].speaker === 0 ? conversation.sessionAId : conversation.sessionBId;
+
+      await this.prisma.conversation.update({
+        where: { id: conversation.id },
+        data: {
+          cursor,
+          nextSpeakerId: cursor < lines.length ? nextSpeaker : conversation.nextSpeakerId,
+          lastMessageAt: new Date(),
+          ...(cursor >= lines.length ? { status: ConversationStatus.COMPLETED } : {}),
+        },
+      });
 
       this.logger.log(
-        `Enviado ${speaker.name} -> ${listener.name} [${conversation.cursor + 1}/${conversation.script.lines.length}]`,
+        `Enviado ${speaker.name} -> ${listener.name} [${cursor}/${lines.length}]` +
+          (sentInBurst > 1 ? ` (${sentInBurst} mensagens seguidas)` : ''),
       );
 
       // segura a presenca mais um pouco: ninguem sai de uma conversa e aparece
@@ -263,6 +303,19 @@ export class ConversationsService {
     await this.rescheduleMessage(message.id, speaker, conversationId, cursor, 'sessao ocupada em outra conversa', {
       delayMs: randomInt(45_000, 210_000),
     });
+  }
+
+  /** Digita pelo tempo indicado e envia. Sempre chamado com o lock de presenca. */
+  private async typeAndSend(
+    speaker: Session,
+    listener: Session,
+    text: string,
+    typingMs: number,
+  ): Promise<{ id?: string }> {
+    await this.waha.startTyping(speaker.name, listener.chatId);
+    await new Promise((resolve) => setTimeout(resolve, typingMs));
+    await this.waha.stopTyping(speaker.name, listener.chatId);
+    return this.waha.sendText(speaker.name, listener.chatId, text);
   }
 
   private async abortMessage(messageId: string, reason: string) {

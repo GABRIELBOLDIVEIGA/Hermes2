@@ -122,12 +122,41 @@ docker exec hermes2-mysql mysql -uroot -proot -e "GRANT ALL PRIVILEGES ON *.* TO
 Por sessão, no painel: janela de horário, faixa de resposta, faixa de
 aquecimento, limite diário e liga/desliga.
 
-## Trocar o corpus
+## Como o roteiro vira mensagens
 
-O parser é genérico para roteiros no formato `NOME` + fala:
+O seed (`prisma/parse-script.ts`) faz quatro coisas com o `.txt`:
+
+1. **Extrai turnos** — blocos que começam com nome de personagem; rubricas de cena
+   ficam de fora. O detector usa classes Unicode, não `A-Z`, senão nomes acentuados
+   (`PINÓQUIO`, `ANÃO`, `CONGREGAÇÃO`) seriam descartados em silêncio.
+2. **Agrupa em roteiros** de 6–14 turnos entre exatamente dois personagens.
+3. **Descarta pares raros** (`keepFrequentPairs`) — duplas de cena de multidão
+   rendem diálogo transacional que não passa por conversa real. Do Shrek sobram os
+   três pares recorrentes: BURRO×SHREK, FIONA×SHREK, BURRO×FIONA.
+4. **Divide falas longas** em mensagens de até 300 caracteres, sempre em fim de
+   frase. Ninguém manda 700 caracteres num balão só, e cortar no limite deixava a
+   última mensagem truncada no meio da palavra.
+
+Como uma fala longa vira várias mensagens seguidas do mesmo personagem, cada
+`ScriptLine` carrega `speaker` (0 ou 1) — a alternância **não** é por índice. Essas
+mensagens seguidas saem na mesma janela de presença: soltar o lock entre elas
+deixaria outra conversa se intrometer no meio da fala.
+
+Resultado com o Shrek em português: 33 roteiros, 378 mensagens, média de 62 chars.
+
+### Trocar o corpus
+
+O parser é genérico para roteiros no formato `NOME` + fala. O arquivo é um volume,
+então basta trocá-lo e recarregar:
 
 ```bash
-cd apps/api && SCRIPT_SOURCE=../../outro-roteiro.txt npm run seed
+docker exec -e SEED_FORCE=1 hermes2-api node dist-seed/seed.js
+```
+
+Fora do container:
+
+```bash
+cd apps/api && SEED_FORCE=1 SCRIPT_SOURCE=../../outro-roteiro.txt npm run seed
 ```
 
 ## API

@@ -34,6 +34,9 @@ model Session {
   label        String?
   phone        String?       @unique
   chatId       String?       @unique
+  // o GOWS endereca por LID alem do numero; guardamos os dois para reconhecer
+  // uma sessao qualquer que seja a forma que aparecer no evento de mensagem
+  lid          String?       @unique
   status       SessionStatus @default(STOPPED)
   enabled      Boolean       @default(true)
 
@@ -77,6 +80,9 @@ model ScriptLine {
   id       String @id @default(cuid())
   scriptId String
   index    Int
+  // 0 = primeiro interlocutor do roteiro, 1 = segundo. Falas longas viram varias
+  // linhas seguidas com o mesmo speaker, entao a alternancia nao e por indice.
+  speaker  Int    @default(0)
   text     String @db.Text
   script   Script @relation(fields: [scriptId], references: [id], onDelete: Cascade)
 

@@ -1,7 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
-import { buildScripts, parseTurns } from './parse-script';
+import { buildScripts, keepFrequentPairs, pairKey, parseTurns, toLines } from './parse-script';
 
 const prisma = new PrismaClient();
 
@@ -15,7 +15,7 @@ async function main() {
   const sourceName = path.basename(SOURCE);
 
   // O seed roda no boot do container: sem este guard, cada restart somaria
-  // outros 40 roteiros aos que ja estao em uso por conversas.
+  // outros roteiros aos que ja estao em uso por conversas.
   const existing = await prisma.script.count({ where: { source: sourceName } });
   if (existing > 0 && !process.env.SEED_FORCE) {
     console.log(`Ja existem ${existing} roteiros de ${sourceName}; nada a fazer (use SEED_FORCE=1 para refazer)`);
@@ -24,26 +24,35 @@ async function main() {
 
   const raw = fs.readFileSync(SOURCE, 'utf8');
   const turns = parseTurns(raw);
-  const scripts = buildScripts(turns);
+  const candidates = buildScripts(turns);
+  const scripts = keepFrequentPairs(candidates);
 
-  console.log(`Turnos extraidos: ${turns.length}; roteiros gerados: ${scripts.length}`);
+  const dropped = candidates.length - scripts.length;
+  console.log(
+    `Turnos: ${turns.length} | roteiros: ${candidates.length} | descartados por par raro: ${dropped} | mantidos: ${scripts.length}`,
+  );
   if (!scripts.length) throw new Error('Nenhum roteiro valido foi gerado');
 
   // remove apenas roteiros ainda nao usados por nenhuma conversa
   await prisma.script.deleteMany({ where: { source: sourceName, conversations: { none: {} } } });
 
-  for (const [i, lines] of scripts.entries()) {
-    const speakers = [...new Set(lines.map((l) => l.speaker))];
+  let totalLines = 0;
+  for (const [i, script] of scripts.entries()) {
+    const lines = toLines(script);
+    totalLines += lines.length;
+
     await prisma.script.create({
       data: {
-        name: `${sourceName} #${String(i + 1).padStart(3, '0')} (${speakers.join(' x ')})`,
+        name: `${sourceName} #${String(i + 1).padStart(3, '0')} (${pairKey(script)})`,
         source: sourceName,
-        lines: { create: lines.map((l, index) => ({ index, text: l.text })) },
+        lines: {
+          create: lines.map((l) => ({ index: l.index, speaker: l.speaker, text: l.text })),
+        },
       },
     });
   }
 
-  console.log(`Roteiros gravados: ${scripts.length}`);
+  console.log(`Roteiros gravados: ${scripts.length} | mensagens: ${totalLines}`);
 }
 
 main()

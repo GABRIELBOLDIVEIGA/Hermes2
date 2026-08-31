@@ -42,6 +42,12 @@ services:
       WHATSAPP_DEFAULT_ENGINE: GOWS
       WAHA_API_KEY: ${WAHA_API_KEY:-changeme}
       WHATSAPP_RESTART_ALL_SESSIONS: 'True'
+      # sem estas, o WAHA sorteia uma senha nova a cada restart e so a
+      # imprime no log do container.
+      WAHA_DASHBOARD_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
+      WAHA_DASHBOARD_PASSWORD: ${WAHA_DASHBOARD_PASSWORD:-changeme}
+      WHATSAPP_SWAGGER_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
+      WHATSAPP_SWAGGER_PASSWORD: ${WAHA_DASHBOARD_PASSWORD:-changeme}
     volumes: ['waha-sessions:/app/.sessions']
 
   api:

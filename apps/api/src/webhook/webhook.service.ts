@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConversationStatus, MessageStatus, SessionStatus } from '@prisma/client';
 import { ConversationsService } from '../conversations/conversations.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { WahaService } from '../waha/waha.service';
 
 /** Payload do WAHA (engine GOWS). Apenas os campos que usamos. */
 export interface WahaWebhookEvent {
@@ -14,7 +15,7 @@ export interface WahaWebhookEvent {
     fromMe?: boolean;
     body?: string;
     status?: string;
-    me?: { id?: string; pushName?: string };
+    me?: { id?: string; pushName?: string; lid?: string };
   };
 }
 
@@ -33,6 +34,7 @@ export class WebhookService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly conversations: ConversationsService,
+    private readonly waha: WahaService,
   ) {}
 
   async handle(event: WahaWebhookEvent): Promise<{ handled: boolean; reason?: string }> {
@@ -55,16 +57,11 @@ export class WebhookService {
     const status = STATUS_MAP[event.payload?.status ?? ''] ?? SessionStatus.STOPPED;
 
     if (status === SessionStatus.WORKING) {
-      // grava o numero proprio da sessao: e o que permite reconhecer as outras
-      const meId = event.payload?.me?.id;
-      if (meId) {
-        const chatId = meId.includes('@') ? meId : `${meId}@c.us`;
-        const phone = chatId.split('@')[0].split(':')[0];
-        await this.prisma.session.update({
-          where: { id: session.id },
-          data: { chatId: `${phone}@c.us`, phone },
-        });
-      }
+      // O evento session.status traz apenas {name, status} — o numero proprio
+      // precisa ser buscado na API. Sem ele a sessao fica sem chatId e o
+      // pareamento a ignora para sempre.
+      await this.captureIdentity(session.id, event.session, event.payload?.me);
+
       const fresh = await this.prisma.session.findUnique({ where: { id: session.id } });
       await this.conversations.markConnected(fresh);
       return { handled: true };
@@ -76,6 +73,38 @@ export class WebhookService {
       data: { status, warmupUntil: null },
     });
     return { handled: true };
+  }
+
+  /**
+   * Grava numero, chatId e LID da sessao. Prefere o que veio no evento e cai
+   * para a API do WAHA quando o evento nao traz (que e o caso de session.status).
+   */
+  private async captureIdentity(sessionId: string, sessionName: string, me?: { id?: string; lid?: string }) {
+    let identity = me;
+    if (!identity?.id) {
+      try {
+        const info = await this.waha.getSession(sessionName);
+        identity = info.me ?? undefined;
+      } catch (err) {
+        this.logger.warn(`Nao foi possivel obter o numero de ${sessionName}: ${String(err)}`);
+        return;
+      }
+    }
+    if (!identity?.id) {
+      this.logger.warn(`Sessao ${sessionName} conectou sem numero; pareamento vai ignora-la`);
+      return;
+    }
+
+    const phone = identity.id.split('@')[0].split(':')[0];
+    await this.prisma.session.update({
+      where: { id: sessionId },
+      data: {
+        phone,
+        chatId: `${phone}@c.us`,
+        lid: identity.lid ? identity.lid.split('@')[0].split(':')[0] : null,
+      },
+    });
+    this.logger.log(`Sessao ${sessionName} identificada: ${phone}${identity.lid ? ` (lid ${identity.lid})` : ''}`);
   }
 
   // ------------------------------------------------------------------ mensagem
@@ -92,9 +121,11 @@ export class WebhookService {
     const receiver = await this.prisma.session.findUnique({ where: { name: event.session } });
     if (!receiver) return { handled: false, reason: 'sessao desconhecida' };
 
-    const senderPhone = from.split('@')[0].split(':')[0];
+    // o GOWS pode enderecar por numero (@c.us) ou por LID (@lid); os dois
+    // precisam resolver para a mesma sessao, senao ela vira "estranho" e e ignorada
+    const senderId = from.split('@')[0].split(':')[0];
     const sender = await this.prisma.session.findFirst({
-      where: { OR: [{ phone: senderPhone }, { chatId: `${senderPhone}@c.us` }] },
+      where: { OR: [{ phone: senderId }, { chatId: `${senderId}@c.us` }, { lid: senderId }] },
     });
 
     // REGRA CENTRAL: remetente que nao e uma das nossas sessoes nunca gera resposta.

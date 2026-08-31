@@ -95,6 +95,7 @@ export class SessionsService {
       const status = (SessionStatus as never)[info.status] ?? SessionStatus.STOPPED;
       const meId = info.me?.id;
       const phone = meId ? meId.split('@')[0].split(':')[0] : session.phone;
+      const lid = (info.me as { lid?: string })?.lid?.split('@')[0].split(':')[0] ?? undefined;
 
       await this.prisma.session.update({
         where: { id: session.id },
@@ -102,6 +103,7 @@ export class SessionsService {
           status,
           phone: phone ?? undefined,
           chatId: phone ? `${phone}@c.us` : undefined,
+          lid,
           // conectou fora do webhook: inicia o aquecimento agora
           ...(status === SessionStatus.WORKING && !session.warmupUntil
             ? { connectedAt: new Date(), warmupUntil: new Date(Date.now() + session.warmupMinMinutes * 60_000) }

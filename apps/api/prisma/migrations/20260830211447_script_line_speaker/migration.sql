@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE `ScriptLine` ADD COLUMN `speaker` INTEGER NOT NULL DEFAULT 0;

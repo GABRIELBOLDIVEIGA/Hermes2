@@ -5,7 +5,7 @@ import axios, { AxiosInstance } from 'axios';
 export interface WahaSessionInfo {
   name: string;
   status: string;
-  me?: { id: string; pushName?: string } | null;
+  me?: { id: string; pushName?: string; lid?: string } | null;
 }
 
 /**
