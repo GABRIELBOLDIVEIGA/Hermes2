@@ -350,11 +350,63 @@ export class ConversationsService {
 
   // ----------------------------------------------------------------- pareamento
 
+  /**
+   * Escolhe o roteiro da proxima conversa evitando repeticao visivel: nunca um
+   * que esse par ja encenou, nem um que qualquer das duas sessoes esteja
+   * usando agora com outro contato. Sem isso o sorteio uniforme faz o mesmo
+   * dialogo reaparecer no mesmo chat e a mesma sessao mandar falas identicas
+   * para contatos diferentes.
+   *
+   * Quando o acervo se esgota nao ha como nao repetir: cai para o menos usado
+   * pelo par, ainda descartando o que esta em uso ao vivo.
+   */
+  private async pickScript(sessionAId: string, sessionBId: string): Promise<string | null> {
+    const scripts = await this.prisma.script.findMany({ select: { id: true } });
+    if (!scripts.length) return null;
+
+    const pairHistory = await this.prisma.conversation.findMany({
+      where: {
+        OR: [
+          { sessionAId, sessionBId },
+          { sessionAId: sessionBId, sessionBId: sessionAId },
+        ],
+      },
+      select: { scriptId: true },
+    });
+    const liveElsewhere = await this.prisma.conversation.findMany({
+      where: {
+        status: ConversationStatus.ACTIVE,
+        OR: [
+          { sessionAId: { in: [sessionAId, sessionBId] } },
+          { sessionBId: { in: [sessionAId, sessionBId] } },
+        ],
+      },
+      select: { scriptId: true },
+    });
+
+    const usedByPair = new Map<string, number>();
+    for (const c of pairHistory) usedByPair.set(c.scriptId, (usedByPair.get(c.scriptId) ?? 0) + 1);
+    const inUse = new Set(liveElsewhere.map((c) => c.scriptId));
+
+    const free = scripts.filter((s) => !inUse.has(s.id));
+    const fresh = free.filter((s) => !usedByPair.has(s.id));
+    if (fresh.length) return randomOf(fresh)!.id;
+
+    // acervo esgotado para esse par: reencena o que ele viu menos vezes
+    const pool = free.length ? free : scripts;
+    const fewest = Math.min(...pool.map((s) => usedByPair.get(s.id) ?? 0));
+    const leastUsed = pool.filter((s) => (usedByPair.get(s.id) ?? 0) === fewest);
+    this.logger.warn(
+      `Roteiros ineditos esgotados para o par; reusando um ja visto ${fewest}x` +
+        (free.length ? '' : ' (todos em uso ao vivo)'),
+    );
+    return randomOf(leastUsed)!.id;
+  }
+
   /** Abre uma conversa entre duas sessoes, sorteando um roteiro. */
   async startConversation(sessionAId: string, sessionBId: string): Promise<string | null> {
-    const scripts = await this.prisma.script.findMany({ select: { id: true } });
-    const script = randomOf(scripts);
-    if (!script) {
+    const scriptId = await this.pickScript(sessionAId, sessionBId);
+    if (!scriptId) {
       this.logger.warn('Nenhum roteiro cadastrado; rode o seed do shrek.txt');
       return null;
     }
@@ -363,7 +415,7 @@ export class ConversationsService {
       data: {
         sessionAId,
         sessionBId,
-        scriptId: script.id,
+        scriptId,
         cursor: 0,
         nextSpeakerId: sessionAId,
         status: ConversationStatus.ACTIVE,
