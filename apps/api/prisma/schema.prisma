@@ -101,9 +101,9 @@ model Conversation {
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
 
-  sessionA Session   @relation("SessionA", fields: [sessionAId], references: [id])
-  sessionB Session   @relation("SessionB", fields: [sessionBId], references: [id])
-  script   Script    @relation(fields: [scriptId], references: [id])
+  sessionA Session   @relation("SessionA", fields: [sessionAId], references: [id], onDelete: Cascade)
+  sessionB Session   @relation("SessionB", fields: [sessionBId], references: [id], onDelete: Cascade)
+  script   Script    @relation(fields: [scriptId], references: [id], onDelete: Cascade)
   messages Message[]
 
   @@index([sessionAId, sessionBId, status])
@@ -124,9 +124,9 @@ model Message {
   error          String?       @db.Text
   createdAt      DateTime      @default(now())
 
-  conversation Conversation? @relation(fields: [conversationId], references: [id])
-  fromSession  Session?      @relation("MessageFrom", fields: [fromSessionId], references: [id])
-  toSession    Session?      @relation("MessageTo", fields: [toSessionId], references: [id])
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  fromSession  Session?      @relation("MessageFrom", fields: [fromSessionId], references: [id], onDelete: Cascade)
+  toSession    Session?      @relation("MessageTo", fields: [toSessionId], references: [id], onDelete: Cascade)
 
   @@index([fromSessionId, sentAt])
   @@index([conversationId])
