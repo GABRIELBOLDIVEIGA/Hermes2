@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { ConversationsModule } from './conversations/conversations.module';
+import { MediaModule } from './media/media.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { ScriptsModule } from './scripts/scripts.module';
 import { SessionsModule } from './sessions/sessions.module';
@@ -28,6 +29,7 @@ import { WebhookModule } from './webhook/webhook.module';
     ConversationsModule,
     WebhookModule,
     ScriptsModule,
+    MediaModule,
   ],
 })
 export class AppModule {}

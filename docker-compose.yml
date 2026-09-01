@@ -69,9 +69,12 @@ services:
       PORT: '3333'
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-America/Sao_Paulo}
       SCRIPT_SOURCE: /app/shrek.txt
+      MEDIA_DIR: /app/uploads
     volumes:
       # o corpus fica fora da imagem: trocar o roteiro nao exige rebuild
       - ./shrek.txt:/app/shrek.txt:ro
+      # as midias da galeria vivem em volume: sobrevivem a rebuild da imagem
+      - media-data:/app/uploads
     depends_on:
       mysql: { condition: service_healthy }
       redis: { condition: service_healthy }
@@ -87,6 +90,7 @@ services:
       api: { condition: service_started }
 
 volumes:
+  media-data:
   mysql-data:
   redis-data:
   waha-sessions:

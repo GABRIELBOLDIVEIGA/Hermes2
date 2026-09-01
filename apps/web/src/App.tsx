@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, Conversation, GraphData, Session } from './api';
+import Galeria from './Galeria';
 import { Graph } from './Graph';
 
 const STATUS_COLORS: Record<string, string> = {
@@ -136,7 +137,50 @@ function SessionRow({ session, onChange }: { session: Session; onChange: () => v
   );
 }
 
+type Route = 'painel' | 'galeria';
+
+function useRoute(): Route {
+  // roteamento minimo por hash: nao vale puxar um router para duas telas
+  const [route, setRoute] = useState<Route>(
+    window.location.hash === '#/galeria' ? 'galeria' : 'painel',
+  );
+  useEffect(() => {
+    const onHash = () => setRoute(window.location.hash === '#/galeria' ? 'galeria' : 'painel');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+  return route;
+}
+
+function Nav({ route }: { route: Route }) {
+  return (
+    <nav className="row">
+      <a href="#/" className={route === 'painel' ? 'active' : undefined}>
+        painel
+      </a>
+      <a href="#/galeria" className={route === 'galeria' ? 'active' : undefined}>
+        galeria
+      </a>
+    </nav>
+  );
+}
+
 export default function App() {
+  const route = useRoute();
+  return route === 'galeria' ? (
+    <main>
+      <header>
+        <h1>Galeria</h1>
+        <Nav route={route} />
+      </header>
+      <Galeria />
+    </main>
+  ) : (
+    <Painel route={route} />
+  );
+}
+
+function Painel({ route }: { route: Route }) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [scriptCount, setScriptCount] = useState(0);
@@ -178,6 +222,7 @@ export default function App() {
     <main>
       <header>
         <h1>Hermes2</h1>
+        <Nav route={route} />
         <span className="muted">
           {sessions.filter((s) => s.status === 'WORKING').length}/{sessions.length} conectadas ·{' '}
           {conversations.filter((c) => c.status === 'ACTIVE').length} conversas ativas · {scriptCount} roteiros

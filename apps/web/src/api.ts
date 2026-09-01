@@ -65,6 +65,14 @@ export interface GraphData {
   edges: GraphEdge[];
 }
 
+export interface MediaItem {
+  name: string;
+  url: string;
+  type: 'image' | 'video';
+  size: number;
+  uploadedAt: string;
+}
+
 export const api = {
   sessions: () => request<Session[]>('/sessions'),
   createSession: (name: string, label?: string) =>
@@ -83,4 +91,15 @@ export const api = {
   rotate: () => request<{ created: number }>('/conversations/rotate', { method: 'POST' }),
 
   scripts: () => request<any[]>('/scripts'),
+
+  media: () => request<MediaItem[]>('/media'),
+  // multipart: sem Content-Type manual, o browser define o boundary
+  uploadMedia: async (file: File) => {
+    const body = new FormData();
+    body.append('file', file);
+    const res = await fetch(`${BASE}/media`, { method: 'POST', body });
+    if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`);
+    return (await res.json()) as MediaItem;
+  },
+  removeMedia: (name: string) => request<{ ok: true }>(`/media/${name}`, { method: 'DELETE' }),
 };
