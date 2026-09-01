@@ -28,7 +28,11 @@ WAHA --webhook--> WebhookService --> ConversationsService.scheduleNextTurn
 | Atraso de resposta 1–60 min, configurável por sessão | `conversations.service.ts` → `computeSendAt` |
 | Espera de 10–25 min após conectar, nos dois sentidos | `markConnected` + `isEligible` |
 | Pares aleatórios rotativos a cada 5 min | `pairing.scheduler.ts` |
-| Até 5 conversas por sessão, presença nunca sobreposta | `presence-lock.service.ts` |
+| Até 5 conversas por sessão, envios nunca sobrepostos | `presence-lock.service.ts` |
+| Sem "digitando…" e sem recibo de leitura | removidos de `waha.service.ts` |
+| Fotos e vídeos da galeria intercalados nas conversas | `media/` + `maybeSendMedia` |
+| Limite diário em rampa pela idade do chip | `common/ramp.ts` |
+| Mídia só a partir de 3 dias de vida do chip | `canSendMedia` |
 | Limite diário por sessão | `executeTurn` → `sentTodayCount` |
 
 O aquecimento vale para os **dois lados**: `isEligible` é checado para quem fala
@@ -139,7 +143,7 @@ O seed (`prisma/parse-script.ts`) faz quatro coisas com o `.txt`:
 
 Como uma fala longa vira várias mensagens seguidas do mesmo personagem, cada
 `ScriptLine` carrega `speaker` (0 ou 1) — a alternância **não** é por índice. Essas
-mensagens seguidas saem na mesma janela de presença: soltar o lock entre elas
+mensagens seguidas saem na mesma janela do lock: soltá-lo entre elas
 deixaria outra conversa se intrometer no meio da fala.
 
 Resultado com o Shrek em português: 33 roteiros, 378 mensagens, média de 62 chars.

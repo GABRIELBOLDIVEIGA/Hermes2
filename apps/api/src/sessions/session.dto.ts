@@ -20,10 +20,17 @@ export class UpdateSessionDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1440) replyMinMinutes?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1440) replyMaxMinutes?: number;
 
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1440) warmupMinMinutes?: number;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(1440) warmupMaxMinutes?: number;
+  // ate 30 dias: para um chip novo, aquecer por minutos nao e aquecer
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(43_200) warmupMinMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(43_200) warmupMaxMinutes?: number;
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000) maxMessagesPerDay?: number;
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(20) maxConcurrentConversations?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(100) mediaChancePercent?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(90) rampDays?: number;
+
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(90) mediaMinAgeDays?: number;
 }

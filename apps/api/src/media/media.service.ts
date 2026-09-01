@@ -17,9 +17,14 @@ export interface MediaItem {
   name: string;
   url: string;
   type: 'image' | 'video';
+  mimetype: string;
   size: number;
   uploadedAt: string;
 }
+
+const MIME_BY_EXT: Record<string, string> = Object.fromEntries(
+  Object.entries(ALLOWED).map(([mime, ext]) => [ext, mime]),
+);
 
 @Injectable()
 export class MediaService {
@@ -31,13 +36,21 @@ export class MediaService {
   }
 
   private toItem(name: string, size: number, uploadedAt: Date): MediaItem {
+    const ext = extname(name).toLowerCase();
     return {
       name,
       url: `/api/media/${name}`,
-      type: extname(name).toLowerCase() === '.mp4' ? 'video' : 'image',
+      type: ext === '.mp4' ? 'video' : 'image',
+      mimetype: MIME_BY_EXT[ext] ?? 'application/octet-stream',
       size,
       uploadedAt: uploadedAt.toISOString(),
     };
+  }
+
+  /** Uma midia qualquer do acervo, ou null se a galeria estiver vazia. */
+  async pickRandom(): Promise<MediaItem | null> {
+    const items = await this.list();
+    return items.length ? items[Math.floor(Math.random() * items.length)] : null;
   }
 
   async list(): Promise<MediaItem[]> {

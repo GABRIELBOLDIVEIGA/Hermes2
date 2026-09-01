@@ -47,12 +47,24 @@ model Session {
   replyMinMinutes Int        @default(1)
   replyMaxMinutes Int        @default(60)
 
-  warmupMinMinutes Int       @default(10)
-  warmupMaxMinutes Int       @default(25)
+  // 1 a 2 dias: um numero recem-pareado nao entra em conversa no mesmo minuto
+  warmupMinMinutes Int       @default(1440)
+  warmupMaxMinutes Int       @default(2880)
   warmupUntil      DateTime?
   connectedAt      DateTime?
+  // primeira conexao de todas: e daqui que sai a idade do chip. Nunca e
+  // reescrita, ao contrario de connectedAt, que muda a cada reconexao.
+  firstConnectedAt DateTime?
 
+  // teto da rampa: so vale integralmente depois de rampDays dias de vida
   maxMessagesPerDay Int      @default(60)
+  // dias ate o chip chegar ao teto; 0 desliga a rampa e libera o teto no dia 1
+  rampDays          Int      @default(21)
+  // chance (%) de anexar uma midia da galeria ao fim de uma fala; 0 desliga
+  mediaChancePercent Int      @default(15)
+  // idade minima do chip para enviar midia; chip novo mandando video foi o que
+  // derrubou a sessao 6236. 0 libera desde o primeiro dia
+  mediaMinAgeDays    Int      @default(3)
   // conversas simultaneas por sessao; a presenca segue serializada pelo lock
   maxConcurrentConversations Int @default(5)
 
@@ -116,6 +128,9 @@ model Message {
   fromSessionId  String?
   toSessionId    String?
   text           String        @db.Text
+  // quando a mensagem foi uma midia da galeria, o arquivo enviado e o tipo
+  mediaName      String?
+  mediaType      String?
   status         MessageStatus
   wahaMessageId  String?
   scheduledFor   DateTime?

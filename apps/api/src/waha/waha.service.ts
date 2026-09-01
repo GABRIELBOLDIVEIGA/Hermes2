@@ -17,6 +17,7 @@ export class WahaService {
   private readonly http: AxiosInstance;
   private readonly webhookUrl: string;
   private readonly webhookSecret: string;
+  private readonly mediaBaseUrl: string;
 
   constructor(private readonly config: ConfigService) {
     this.http = axios.create({
@@ -26,6 +27,8 @@ export class WahaService {
     });
     this.webhookUrl = this.config.get<string>('PUBLIC_WEBHOOK_URL', '');
     this.webhookSecret = this.config.get<string>('WEBHOOK_SECRET', '');
+    // de onde o WAHA baixa as midias da galeria (host da propria API)
+    this.mediaBaseUrl = this.config.get<string>('MEDIA_PUBLIC_URL', 'http://api:3333');
   }
 
   private wrap(err: unknown, action: string): never {
@@ -118,27 +121,31 @@ export class WahaService {
     }
   }
 
-  async sendSeen(session: string, chatId: string, messageId?: string): Promise<void> {
+  /**
+   * Envia imagem ou video mp4. O WAHA baixa o arquivo pela URL, entao ela
+   * precisa ser alcancavel de dentro da rede do compose (MEDIA_PUBLIC_URL).
+   */
+  async sendMedia(
+    session: string,
+    chatId: string,
+    media: { name: string; type: 'image' | 'video'; mimetype: string },
+    caption?: string,
+  ): Promise<{ id?: string }> {
+    const endpoint = media.type === 'video' ? '/api/sendVideo' : '/api/sendImage';
     try {
-      await this.http.post('/api/sendSeen', { session, chatId, messageId });
-    } catch {
-      /* nao critico */
-    }
-  }
-
-  async startTyping(session: string, chatId: string): Promise<void> {
-    try {
-      await this.http.post('/api/startTyping', { session, chatId });
-    } catch {
-      /* nao critico */
-    }
-  }
-
-  async stopTyping(session: string, chatId: string): Promise<void> {
-    try {
-      await this.http.post('/api/stopTyping', { session, chatId });
-    } catch {
-      /* nao critico */
+      const { data } = await this.http.post(endpoint, {
+        session,
+        chatId,
+        caption,
+        file: {
+          mimetype: media.mimetype,
+          filename: media.name,
+          url: `${this.mediaBaseUrl}/media/${media.name}`,
+        },
+      });
+      return { id: data?.id?._serialized ?? data?.id ?? undefined };
+    } catch (err) {
+      this.wrap(err, `enviar midia ${media.name} por ${session}`);
     }
   }
 

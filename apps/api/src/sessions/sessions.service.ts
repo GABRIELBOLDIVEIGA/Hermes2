@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Session, SessionStatus } from '@prisma/client';
+import { canSendMedia, chipAgeDays, effectiveDailyLimit } from '../common/ramp';
 import { PrismaService } from '../prisma/prisma.service';
 import { WahaService } from '../waha/waha.service';
 import { CreateSessionDto, UpdateSessionDto } from './session.dto';
@@ -13,8 +14,15 @@ export class SessionsService {
     private readonly config: ConfigService,
   ) {}
 
-  list() {
-    return this.prisma.session.findMany({ orderBy: { createdAt: 'asc' } });
+  async list() {
+    const sessions = await this.prisma.session.findMany({ orderBy: { createdAt: 'asc' } });
+    // idade e cota do dia sao derivadas: o painel mostra sem recalcular a regra
+    return sessions.map((s) => ({
+      ...s,
+      chipAgeDays: chipAgeDays(s),
+      effectiveDailyLimit: effectiveDailyLimit(s),
+      canSendMedia: canSendMedia(s),
+    }));
   }
 
   async get(id: string): Promise<Session> {

@@ -42,6 +42,18 @@ services:
       WHATSAPP_DEFAULT_ENGINE: GOWS
       WAHA_API_KEY: ${WAHA_API_KEY:-changeme}
       WHATSAPP_RESTART_ALL_SESSIONS: 'True'
+
+      WHATSAPP_FILES_LIFETIME: 86400 # 24 horas
+
+      # Tell WhatsApp not to require a full sync
+      WAHA_GOWS_DEVICE_REQUIRE_FULL_SYNC: false
+
+      # Max MB allowed for a full sync payload
+      WAHA_GOWS_DEVICE_HISTORY_SYNC_FULL_SYNC_SIZE_MB_LIMIT: 512
+
+    # Storage quota hint sent to WhatsApp servers
+      WAHA_GOWS_DEVICE_HISTORY_SYNC_STORAGE_QUOTA_MB: 512
+
       # sem estas, o WAHA sorteia uma senha nova a cada restart e so a
       # imprime no log do container.
       WAHA_DASHBOARD_USERNAME: ${WAHA_DASHBOARD_USERNAME:-admin}
@@ -70,6 +82,8 @@ services:
       DEFAULT_TIMEZONE: ${DEFAULT_TIMEZONE:-America/Sao_Paulo}
       SCRIPT_SOURCE: /app/shrek.txt
       MEDIA_DIR: /app/uploads
+      # de onde o WAHA baixa os arquivos da galeria na hora de enviar
+      MEDIA_PUBLIC_URL: http://api:3333
     volumes:
       # o corpus fica fora da imagem: trocar o roteiro nao exige rebuild
       - ./shrek.txt:/app/shrek.txt:ro

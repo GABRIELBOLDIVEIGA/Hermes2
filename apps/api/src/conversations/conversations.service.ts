@@ -4,7 +4,9 @@ import { ConversationStatus, MessageStatus, Prisma, Session, SessionStatus } fro
 import { Queue } from 'bullmq';
 import { DateTime } from 'luxon';
 import { randomInt, randomOf, shuffle } from '../common/random';
+import { canSendMedia, effectiveDailyLimit } from '../common/ramp';
 import { clampToWindow, isInsideWindow } from '../common/time-window';
+import { MediaService } from '../media/media.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PresenceLockService } from './presence-lock.service';
 import { WahaService } from '../waha/waha.service';
@@ -20,6 +22,7 @@ export class ConversationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly waha: WahaService,
+    private readonly media: MediaService,
     private readonly presence: PresenceLockService,
     @InjectQueue(MESSAGES_QUEUE) private readonly queue: Queue<SendTurnJobData>,
   ) {}
@@ -48,7 +51,13 @@ export class ConversationsService {
     );
     return this.prisma.session.update({
       where: { id: session.id },
-      data: { status: SessionStatus.WORKING, connectedAt: new Date(), warmupUntil },
+      data: {
+        status: SessionStatus.WORKING,
+        connectedAt: new Date(),
+        // so na primeira vez: reconectar nao rejuvenesce o chip
+        firstConnectedAt: session.firstConnectedAt ?? new Date(),
+        warmupUntil,
+      },
     });
   }
 
@@ -177,17 +186,18 @@ export class ConversationsService {
       await this.rescheduleMessage(message.id, speaker, conversation.id, data.expectedCursor, 'fora da janela');
       return;
     }
-    if ((await this.sentTodayCount(speaker, now)) >= speaker.maxMessagesPerDay) {
+    if ((await this.sentTodayCount(speaker, now)) >= effectiveDailyLimit(speaker, now)) {
       await this.rescheduleMessage(message.id, speaker, conversation.id, data.expectedCursor, 'limite diario', { nextDay: true });
       return;
     }
 
-    // tempos humanos: ler a mensagem, depois digitar proporcional ao texto
-    const readingMs = randomInt(2_000, 8_000);
-    const typingMs = Math.min(12_000, Math.max(1_500, message.text.length * 55));
+    // Pausa antes de enviar, proporcional ao texto. E so espera local: nao
+    // emitimos "digitando..." nem recibo de leitura (sinais de presenca que
+    // saem da conta inteira e denunciam automacao).
+    const pauseMs = Math.min(12_000, Math.max(1_500, message.text.length * 55));
 
-    // A presenca (lido + digitando) e global na conta: so um chat por vez.
-    const lockTtl = readingMs + typingMs + 45_000;
+    // A conta so participa de uma conversa por vez, mesmo sem sinal de presenca.
+    const lockTtl = pauseMs + 45_000;
     const token = await this.presence.acquire(speaker.id, lockTtl);
     if (!token) {
       await this.deferTurn(message, speaker, conversation.id, data.expectedCursor);
@@ -195,22 +205,7 @@ export class ConversationsService {
     }
 
     try {
-      // marca como lida so agora, dentro do lock: recibo de leitura tambem vaza
-      // para fora do chat e nao pode coincidir com digitacao em outra conversa
-      const incoming = await this.prisma.message.findFirst({
-        where: {
-          conversationId: conversation.id,
-          fromSessionId: listener.id,
-          status: MessageStatus.RECEIVED,
-        },
-        orderBy: { createdAt: 'desc' },
-      });
-      if (incoming?.wahaMessageId) {
-        await this.waha.sendSeen(speaker.name, listener.chatId, incoming.wahaMessageId);
-        await new Promise((resolve) => setTimeout(resolve, readingMs));
-      }
-
-      const result = await this.typeAndSend(speaker, listener, message.text, typingMs);
+      const result = await this.pauseAndSend(speaker, listener, message.text, pauseMs);
       await this.prisma.message.update({
         where: { id: message.id },
         data: { status: MessageStatus.SENT, sentAt: new Date(), wahaMessageId: result?.id ?? null },
@@ -226,16 +221,16 @@ export class ConversationsService {
 
       while (cursor < lines.length && lines[cursor].speaker === speakerIndex) {
         const sentToday = await this.sentTodayCount(speaker, new Date());
-        if (sentToday >= speaker.maxMessagesPerDay) break;
+        if (sentToday >= effectiveDailyLimit(speaker)) break;
 
         // pausa curta entre mensagens da mesma fala
         await new Promise((resolve) => setTimeout(resolve, randomInt(1_200, 4_000)));
 
         const text = lines[cursor].text;
-        const extraTyping = Math.min(12_000, Math.max(1_500, text.length * 55));
-        await this.presence.holdFor(speaker.id, token, extraTyping + 45_000);
+        const extraPause = Math.min(12_000, Math.max(1_500, text.length * 55));
+        await this.presence.holdFor(speaker.id, token, extraPause + 45_000);
 
-        const extra = await this.typeAndSend(speaker, listener, text, extraTyping);
+        const extra = await this.pauseAndSend(speaker, listener, text, extraPause);
         await this.prisma.message.create({
           data: {
             conversationId: conversation.id,
@@ -250,6 +245,10 @@ export class ConversationsService {
         cursor++;
         sentInBurst++;
       }
+
+      // fecha a fala com uma foto/video da galeria de vez em quando: trafego
+      // so de texto e um padrao facil de marcar
+      if (await this.maybeSendMedia(speaker, listener, conversation.id, token)) sentInBurst++;
 
       const nextSpeaker =
         cursor < lines.length && lines[cursor].speaker === 0 ? conversation.sessionAId : conversation.sessionBId;
@@ -283,6 +282,65 @@ export class ConversationsService {
   }
 
   /**
+   * Sorteia (mediaChancePercent) e envia uma midia da galeria como remate da
+   * fala. Roda dentro do lock de presenca do falante e conta no limite diario.
+   * Falha aqui nao derruba o turno: o texto ja foi entregue.
+   */
+  private async maybeSendMedia(
+    speaker: Session,
+    listener: Session,
+    conversationId: string,
+    token: string,
+  ): Promise<boolean> {
+    if (speaker.mediaChancePercent <= 0) return false;
+    // idade antes da probabilidade: chip novo nao manda midia nem com sorte alta
+    if (!canSendMedia(speaker)) return false;
+    if (randomInt(1, 100) > speaker.mediaChancePercent) return false;
+    if ((await this.sentTodayCount(speaker, new Date())) >= effectiveDailyLimit(speaker)) return false;
+
+    const item = await this.media.pickRandom();
+    if (!item) return false;
+
+    try {
+      // upload de video demora; o lock precisa cobrir a subida inteira
+      await this.presence.holdFor(speaker.id, token, 120_000);
+      await new Promise((resolve) => setTimeout(resolve, randomInt(1_500, 5_000)));
+
+      const result = await this.waha.sendMedia(speaker.name, listener.chatId, item);
+      await this.prisma.message.create({
+        data: {
+          conversationId,
+          fromSessionId: speaker.id,
+          toSessionId: listener.id,
+          text: '',
+          mediaName: item.name,
+          mediaType: item.type,
+          status: MessageStatus.SENT,
+          wahaMessageId: result?.id ?? null,
+          sentAt: new Date(),
+        },
+      });
+      this.logger.log(`Midia ${item.name} enviada ${speaker.name} -> ${listener.name}`);
+      return true;
+    } catch (err) {
+      this.logger.warn(`Midia nao enviada por ${speaker.name}: ${String(err)}`);
+      await this.prisma.message.create({
+        data: {
+          conversationId,
+          fromSessionId: speaker.id,
+          toSessionId: listener.id,
+          text: '',
+          mediaName: item.name,
+          mediaType: item.type,
+          status: MessageStatus.FAILED,
+          error: String(err),
+        },
+      });
+      return false;
+    }
+  }
+
+  /**
    * A sessao esta ocupada em outra conversa: adia o turno alguns minutos em vez
    * de descartar. O teto de adiamentos evita ficar girando para sempre.
    */
@@ -305,16 +363,14 @@ export class ConversationsService {
     });
   }
 
-  /** Digita pelo tempo indicado e envia. Sempre chamado com o lock de presenca. */
-  private async typeAndSend(
+  /** Espera o tempo indicado e envia. Sempre chamado com o lock de presenca. */
+  private async pauseAndSend(
     speaker: Session,
     listener: Session,
     text: string,
-    typingMs: number,
+    pauseMs: number,
   ): Promise<{ id?: string }> {
-    await this.waha.startTyping(speaker.name, listener.chatId);
-    await new Promise((resolve) => setTimeout(resolve, typingMs));
-    await this.waha.stopTyping(speaker.name, listener.chatId);
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
     return this.waha.sendText(speaker.name, listener.chatId, text);
   }
 

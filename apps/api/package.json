@@ -13,7 +13,8 @@
     "seed": "ts-node -r tsconfig-paths/register prisma/seed.ts",
     "test:window": "ts-node test/time-window.test.ts",
     "test:lock": "ts-node test/presence-lock.test.ts",
-    "test": "npm run test:window && npm run test:lock"
+    "test:ramp": "ts-node test/ramp.test.ts",
+    "test": "npm run test:window && npm run test:lock && npm run test:ramp"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"

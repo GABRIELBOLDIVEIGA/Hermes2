@@ -29,6 +29,14 @@ export interface Session {
   warmupMaxMinutes: number;
   warmupUntil?: string;
   maxMessagesPerDay: number;
+  mediaChancePercent: number;
+  rampDays: number;
+  mediaMinAgeDays: number;
+  firstConnectedAt?: string;
+  // derivados pela API a partir da idade do chip
+  chipAgeDays: number;
+  effectiveDailyLimit: number;
+  canSendMedia: boolean;
 }
 
 export interface Conversation {

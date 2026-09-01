@@ -4,13 +4,13 @@ import Redis from 'ioredis';
 import { randomBytes } from 'crypto';
 
 /**
- * Exclusao mutua da PRESENCA de cada sessao.
+ * Exclusao mutua da ATIVIDADE de cada sessao.
  *
- * No WhatsApp, "digitando..." e o recibo de leitura sao globais por conta, nao
- * por conversa: se a sessao digita para B e para C ao mesmo tempo, os dois veem
- * o mesmo numero digitando simultaneamente — assinatura clara de automacao.
- * Por isso todo bloco que toca a presenca (sendSeen -> startTyping -> sendText)
- * roda com este lock, e uma sessao so aparece ativa em uma conversa por vez.
+ * Nao emitimos mais "digitando..." nem recibo de leitura — sao sinais globais
+ * por conta, e nao por conversa, que denunciam automacao. Restou o padrao de
+ * envio: uma conta que dispara para B e para C no mesmo segundo tem um ritmo
+ * que nenhuma pessoa tem. Este lock serializa os envios de cada sessao, entao
+ * ela conversa em um chat por vez com folga entre um bloco e o proximo.
  */
 @Injectable()
 export class PresenceLockService implements OnModuleDestroy {
