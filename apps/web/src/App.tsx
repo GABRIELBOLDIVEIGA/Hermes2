@@ -297,7 +297,7 @@ function Nav({ route }: { route: Route }) {
 function Shell({ title, route, children }: { title: string; route: Route; children: React.ReactNode }) {
   return (
     <div className="min-h-full bg-pearl bg-grain">
-      <main className="mx-auto max-w-6xl px-8 pt-12 pb-24">
+      <main className={`mx-auto ${route === 'painel' ? 'max-w-[1800px]' : 'max-w-6xl'} px-8 pt-12 pb-24`}>
         <header className="flex flex-wrap items-baseline gap-x-6 gap-y-3 pb-6 border-b hairline">
           <h1 className="display text-4xl text-onyx">{title}</h1>
           <Nav route={route} />
@@ -308,9 +308,9 @@ function Shell({ title, route, children }: { title: string; route: Route; childr
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, className = 'mt-12', children }: { title: string; className?: string; children: React.ReactNode }) {
   return (
-    <section className="mt-12">
+    <section className={className}>
       <h2 className="label-eyebrow">{title}</h2>
       <div className="mt-4">{children}</div>
     </section>
@@ -371,91 +371,96 @@ function Painel({ route }: { route: Route }) {
 
   return (
     <Shell title="Hermes2" route={route}>
-      <div className="mt-5 flex flex-wrap items-baseline gap-x-8 gap-y-2">
-        <Metric label="conectadas" value={`${conectadas}/${sessions.length}`} />
-        <Metric label="conversas ativas" value={String(ativas)} />
-        <Metric label="roteiros" value={String(scriptCount)} />
+      {/* esquerda: controles, grafo e conversas; direita: sessoes. Empilha abaixo de lg */}
+      <div className="lg:grid lg:grid-cols-2 lg:gap-x-10 lg:items-start">
+        <div className="min-w-0">
+          <div className="mt-5 flex flex-wrap items-baseline gap-x-8 gap-y-2">
+            <Metric label="conectadas" value={`${conectadas}/${sessions.length}`} />
+            <Metric label="conversas ativas" value={String(ativas)} />
+            <Metric label="roteiros" value={String(scriptCount)} />
+          </div>
+
+          {error && (
+            <div className="mt-6 border border-signal/40 bg-signal/5 text-signal rounded-sharp px-4 py-3 text-sm">
+              {error}
+            </div>
+          )}
+
+          <div className="mt-8 flex flex-wrap items-center gap-2">
+            <input
+              className="input-base max-w-xs"
+              placeholder="nome da sessao (ex.: chip-01)"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && create()}
+            />
+            <button className="btn-primary" onClick={create}>
+              criar sessao
+            </button>
+            <button className="btn-secondary" onClick={() => api.sync().then(load)}>
+              sincronizar com WAHA
+            </button>
+            <button className="btn-secondary" onClick={() => api.rotate().then(load)}>
+              forcar rodada
+            </button>
+          </div>
+
+          <Section title="Quem conversa com quem">
+            <Graph data={graph} />
+          </Section>
+
+          <Section title="Conversas">
+            <div className="surface-card overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b hairline">
+                    <th className="label-eyebrow text-left px-5 py-3">par</th>
+                    <th className="label-eyebrow text-left px-5 py-3">roteiro</th>
+                    <th className="label-eyebrow text-left px-5 py-3">progresso</th>
+                    <th className="label-eyebrow text-left px-5 py-3">status</th>
+                    <th className="label-eyebrow text-left px-5 py-3">ultima msg</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {conversations.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-5 py-4 text-smoke">
+                        Nenhuma conversa ainda.
+                      </td>
+                    </tr>
+                  )}
+                  {conversations.map((c) => (
+                    <tr key={c.id} className="border-b hairline last:border-0">
+                      <td className="px-5 py-3 text-onyx">
+                        {c.sessionA.name} ↔ {c.sessionB.name}
+                      </td>
+                      <td className="px-5 py-3 text-smoke">{c.script.name}</td>
+                      <td className="px-5 py-3 font-mono tabular-nums text-onyx">
+                        {c.cursor}/{c.script._count.lines}
+                      </td>
+                      <td className="px-5 py-3">{c.status}</td>
+                      <td className="px-5 py-3 text-smoke">
+                        {c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString('pt-BR') : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Section>
+        </div>
+
+        <Section title="Sessoes" className="mt-12 lg:mt-5 min-w-0">
+          {sessions.length === 0 && (
+            <p className="text-sm text-smoke">Nenhuma sessao. Crie uma e leia o QR code.</p>
+          )}
+          <div className="flex flex-col gap-3">
+            {sessions.map((s) => (
+              <SessionRow key={s.id} session={s} onChange={load} />
+            ))}
+          </div>
+        </Section>
       </div>
-
-      {error && (
-        <div className="mt-6 border border-signal/40 bg-signal/5 text-signal rounded-sharp px-4 py-3 text-sm">
-          {error}
-        </div>
-      )}
-
-      <div className="mt-8 flex flex-wrap items-center gap-2">
-        <input
-          className="input-base max-w-xs"
-          placeholder="nome da sessao (ex.: chip-01)"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && create()}
-        />
-        <button className="btn-primary" onClick={create}>
-          criar sessao
-        </button>
-        <button className="btn-secondary" onClick={() => api.sync().then(load)}>
-          sincronizar com WAHA
-        </button>
-        <button className="btn-secondary" onClick={() => api.rotate().then(load)}>
-          forcar rodada
-        </button>
-      </div>
-
-      <Section title="Quem conversa com quem">
-        <Graph data={graph} />
-      </Section>
-
-      <Section title="Sessoes">
-        {sessions.length === 0 && (
-          <p className="text-sm text-smoke">Nenhuma sessao. Crie uma acima e leia o QR code.</p>
-        )}
-        <div className="flex flex-col gap-3">
-          {sessions.map((s) => (
-            <SessionRow key={s.id} session={s} onChange={load} />
-          ))}
-        </div>
-      </Section>
-
-      <Section title="Conversas">
-        <div className="surface-card overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b hairline">
-                <th className="label-eyebrow text-left px-5 py-3">par</th>
-                <th className="label-eyebrow text-left px-5 py-3">roteiro</th>
-                <th className="label-eyebrow text-left px-5 py-3">progresso</th>
-                <th className="label-eyebrow text-left px-5 py-3">status</th>
-                <th className="label-eyebrow text-left px-5 py-3">ultima msg</th>
-              </tr>
-            </thead>
-            <tbody>
-              {conversations.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-5 py-4 text-smoke">
-                    Nenhuma conversa ainda.
-                  </td>
-                </tr>
-              )}
-              {conversations.map((c) => (
-                <tr key={c.id} className="border-b hairline last:border-0">
-                  <td className="px-5 py-3 text-onyx">
-                    {c.sessionA.name} ↔ {c.sessionB.name}
-                  </td>
-                  <td className="px-5 py-3 text-smoke">{c.script.name}</td>
-                  <td className="px-5 py-3 font-mono tabular-nums text-onyx">
-                    {c.cursor}/{c.script._count.lines}
-                  </td>
-                  <td className="px-5 py-3">{c.status}</td>
-                  <td className="px-5 py-3 text-smoke">
-                    {c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString('pt-BR') : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Section>
     </Shell>
   );
 }

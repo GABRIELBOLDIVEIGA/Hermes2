@@ -47,9 +47,9 @@ model Session {
   replyMinMinutes Int        @default(1)
   replyMaxMinutes Int        @default(60)
 
-  // 1 a 2 dias: um numero recem-pareado nao entra em conversa no mesmo minuto
-  warmupMinMinutes Int       @default(1440)
-  warmupMaxMinutes Int       @default(2880)
+  // espera apos conectar, antes de entrar em conversas
+  warmupMinMinutes Int       @default(10)
+  warmupMaxMinutes Int       @default(15)
   warmupUntil      DateTime?
   connectedAt      DateTime?
   // primeira conexao de todas: e daqui que sai a idade do chip. Nunca e

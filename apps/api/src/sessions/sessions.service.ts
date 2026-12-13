@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { ConfigService } from '@nestjs/config';
 import { Session, SessionStatus } from '@prisma/client';
 import { canSendMedia, chipAgeDays, effectiveDailyLimit } from '../common/ramp';
+import { randomInt } from '../common/random';
 import { PrismaService } from '../prisma/prisma.service';
 import { WahaService } from '../waha/waha.service';
 import { CreateSessionDto, UpdateSessionDto } from './session.dto';
@@ -60,7 +61,15 @@ export class SessionsService {
     const warmupMax = dto.warmupMaxMinutes ?? current.warmupMaxMinutes;
     if (warmupMin > warmupMax) throw new BadRequestException('warmupMinMinutes deve ser <= warmupMaxMinutes');
 
-    return this.prisma.session.update({ where: { id }, data: { ...dto } });
+    // mudou o aquecimento de quem ainda esta aquecendo: refaz o prazo a partir da conexao
+    const changed = warmupMin !== current.warmupMinMinutes || warmupMax !== current.warmupMaxMinutes;
+    const warming = current.connectedAt && current.warmupUntil && current.warmupUntil.getTime() > Date.now();
+    const warmupUntil =
+      changed && warming
+        ? new Date(current.connectedAt!.getTime() + randomInt(warmupMin, warmupMax) * 60_000)
+        : undefined;
+
+    return this.prisma.session.update({ where: { id }, data: { ...dto, warmupUntil } });
   }
 
   async start(id: string) {

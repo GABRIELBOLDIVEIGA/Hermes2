@@ -197,7 +197,8 @@ export function Graph({ data }: { data: GraphData }) {
         <summary className="label-eyebrow cursor-pointer select-none hover:text-onyx transition-colors">
           ver como tabela
         </summary>
-        <table className="mt-4 w-full text-sm surface-card">
+        <div className="mt-4 surface-card overflow-x-auto">
+        <table className="w-full text-sm">
           <thead>
             <tr className="border-b hairline">
               <th className="label-eyebrow text-left px-5 py-3">aresta</th>
@@ -232,6 +233,7 @@ export function Graph({ data }: { data: GraphData }) {
             ))}
           </tbody>
         </table>
+        </div>
       </details>
     </div>
   );
