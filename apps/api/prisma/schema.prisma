@@ -156,3 +156,20 @@ model IgnoredMessage {
 
   @@index([createdAt])
 }
+
+// padroes que toda sessao nova copia ao ser criada; linha unica (id = 1),
+// editada pelo modal de configuracoes do painel
+model SessionDefaults {
+  id                 Int     @id @default(1)
+  enabled            Boolean @default(true)
+  windowStart        Int     @default(7)
+  windowEnd          Int     @default(21)
+  replyMinMinutes    Int     @default(1)
+  replyMaxMinutes    Int     @default(60)
+  warmupMinMinutes   Int     @default(10)
+  warmupMaxMinutes   Int     @default(15)
+  maxMessagesPerDay  Int     @default(60)
+  mediaChancePercent Int     @default(15)
+  mediaMinAgeDays    Int     @default(3)
+  rampDays           Int     @default(21)
+}

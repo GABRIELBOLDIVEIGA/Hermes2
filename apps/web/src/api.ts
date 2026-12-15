@@ -28,6 +28,7 @@ export interface Session {
   warmupMinMinutes: number;
   warmupMaxMinutes: number;
   warmupUntil?: string;
+  updatedAt: string;
   maxMessagesPerDay: number;
   mediaChancePercent: number;
   rampDays: number;
@@ -39,6 +40,25 @@ export interface Session {
   canSendMedia: boolean;
 }
 
+/** O que o formulario de sessao edita; tambem e o formato dos padroes de sessao nova. */
+export const CONFIG_KEYS = [
+  'enabled',
+  'windowStart',
+  'windowEnd',
+  'replyMinMinutes',
+  'replyMaxMinutes',
+  'warmupMinMinutes',
+  'warmupMaxMinutes',
+  'maxMessagesPerDay',
+  'mediaChancePercent',
+  'mediaMinAgeDays',
+  'rampDays',
+] as const;
+export type SessionConfig = Pick<Session, (typeof CONFIG_KEYS)[number]>;
+
+export const pickConfig = (d: SessionConfig): SessionConfig =>
+  Object.fromEntries(CONFIG_KEYS.map((k) => [k, d[k]])) as unknown as SessionConfig;
+
 export interface Conversation {
   id: string;
   status: string;
@@ -47,6 +67,8 @@ export interface Conversation {
   sessionA: { id: string; name: string };
   sessionB: { id: string; name: string };
   script: { id: string; name: string; _count: { lines: number } };
+  // proxima mensagem agendada; vazio quando nao ha turno na fila
+  messages: { scheduledFor: string; text: string; fromSession: { name: string } | null }[];
 }
 
 export interface GraphNode {
@@ -91,6 +113,9 @@ export const api = {
   stopSession: (id: string) => request<Session>(`/sessions/${id}/stop`, { method: 'POST' }),
   removeSession: (id: string) => request<void>(`/sessions/${id}`, { method: 'DELETE' }),
   qr: (id: string) => request<{ image: string }>(`/sessions/${id}/qr`),
+  defaults: () => request<SessionConfig>('/sessions/defaults'),
+  updateDefaults: (cfg: SessionConfig) =>
+    request<SessionConfig>('/sessions/defaults', { method: 'PUT', body: JSON.stringify(cfg) }),
   sync: () => request<Session[]>('/sessions/sync', { method: 'POST' }),
 
   conversations: () => request<Conversation[]>('/conversations'),

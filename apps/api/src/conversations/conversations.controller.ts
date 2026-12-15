@@ -21,6 +21,13 @@ export class ConversationsController {
         sessionA: { select: { id: true, name: true, label: true } },
         sessionB: { select: { id: true, name: true, label: true } },
         script: { select: { id: true, name: true, _count: { select: { lines: true } } } },
+        // proximo turno da fila (no maximo um SCHEDULED por conversa)
+        messages: {
+          where: { status: 'SCHEDULED' },
+          orderBy: { scheduledFor: 'asc' },
+          take: 1,
+          select: { scheduledFor: true, text: true, fromSession: { select: { name: true } } },
+        },
       },
     });
   }

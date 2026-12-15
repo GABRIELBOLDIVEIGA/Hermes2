@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, Conversation, GraphData, Session } from './api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, Conversation, GraphData, pickConfig, Session, SessionConfig } from './api';
 import Galeria from './Galeria';
 import { Graph } from './Graph';
 
@@ -61,6 +61,22 @@ const NUM_FIELD =
 
 const FIELD_LABEL = 'inline-flex items-center gap-1.5 text-2xs uppercase tracking-micro text-smoke font-medium';
 
+/** Quando sai e quem envia o proximo turno; o texto aparece ao passar o mouse. */
+function NextMessage({ next }: { next?: Conversation['messages'][number] }) {
+  if (!next) return <span className="text-smoke">—</span>;
+  const at = new Date(next.scheduledFor);
+  const mins = (at.getTime() - Date.now()) / 60000;
+  return (
+    <span className="whitespace-nowrap" title={next.text}>
+      <span className="text-onyx tabular-nums">{at.toLocaleString('pt-BR')}</span>
+      <span className="text-smoke">
+        {' '}
+        · {mins > 0 ? `em ${durationLabel(mins)}` : 'saindo'} · {next.fromSession?.name ?? '?'}
+      </span>
+    </span>
+  );
+}
+
 function Metric({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
     <span className="inline-flex items-baseline gap-1.5" title={title}>
@@ -70,13 +86,211 @@ function Metric({ label, value, title }: { label: string; value: string; title?:
   );
 }
 
+/** Explicacao de cada campo, mostrada pelo "?" do modal de padroes. */
+const HELP = {
+  janela:
+    'Horario local (fuso da sessao) em que ela pode enviar. Turno que cai fora e adiado para a proxima abertura. Ex.: 7 a 21 = das 07:00 as 20:59.',
+  resposta:
+    'Atraso sorteado entre o minimo e o maximo antes de cada mensagem da conversa. Faixa mais larga parece mais humana.',
+  warmup:
+    'Espera depois que o chip conecta, antes de entrar em conversas. O tempo e sorteado nessa faixa; nesse periodo a sessao nao envia nem recebe mensagens do sistema.',
+  maxDia: 'Teto de mensagens enviadas por dia. Com a rampa ligada, so e atingido no fim da rampa.',
+  midia: 'Chance de anexar uma foto ou video da galeria ao fim de uma fala. 0 desliga o envio de midia.',
+  midiaIdade:
+    'Idade minima do chip, em dias desde a primeira conexao, para enviar midia. Chip novo mandando video e bloqueado com mais facilidade. 0 libera desde o primeiro dia.',
+  rampa:
+    'Dias ate o limite diario chegar ao max/dia. Comeca baixo (no minimo 5 por dia) e sobe a cada dia. 0 desliga a rampa e libera o maximo desde o dia 1.',
+  ativa: 'Se a sessao entra no pareamento automatico. Desmarcada, ela continua conectada mas nao conversa.',
+};
+
+/** "?" com a explicacao num balao ao passar o mouse ou focar com o teclado. */
+function Help({ text }: { text: string }) {
+  return (
+    <span className="group relative inline-flex normal-case tracking-normal">
+      <span
+        tabIndex={0}
+        role="img"
+        aria-label={text}
+        className="inline-flex size-4 items-center justify-center rounded-full border border-platinum-100 text-[10px] leading-none text-smoke cursor-help group-hover:border-onyx group-hover:text-onyx"
+      >
+        ?
+      </span>
+      <span
+        role="tooltip"
+        className="pointer-events-none absolute bottom-full left-0 z-10 mb-2 hidden w-64 rounded-sharp bg-onyx px-3 py-2 text-xs font-normal leading-snug text-pearl shadow-lift group-hover:block group-focus-within:block"
+      >
+        {text}
+      </span>
+    </span>
+  );
+}
+
+/** Campos de configuracao de sessao: usados no cartao de cada sessao e no modal de padroes. */
+function SessionFields<T extends SessionConfig>({
+  draft,
+  edit,
+  help = false,
+}: {
+  draft: T;
+  edit: (next: T) => void;
+  /** mostra o "?" explicativo em cada campo */
+  help?: boolean;
+}) {
+  const [unit, setUnit] = useState<Unit>(pickUnit(draft.warmupMinMinutes, draft.warmupMaxMinutes));
+
+  // o backend guarda minutos; o painel edita inteiros na unidade escolhida
+  const inUnit = (key: 'warmupMinMinutes' | 'warmupMaxMinutes') => ({
+    type: 'number' as const,
+    step: 1,
+    min: 0,
+    className: NUM_FIELD,
+    value: Math.round((draft[key] as number) / UNITS[unit]),
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+      edit({ ...draft, [key]: Math.max(0, Math.round(Number(e.target.value))) * UNITS[unit] }),
+  });
+
+  // trocar a unidade ja arredonda o rascunho: o que aparece e o que sera salvo.
+  // um valor positivo nunca vira zero na conversao — 10 min em "dias" e 1 dia,
+  // nao "sem aquecimento"
+  const toUnit = (minutes: number, next: Unit) => {
+    if (minutes <= 0) return 0;
+    return Math.max(1, Math.round(minutes / UNITS[next])) * UNITS[next];
+  };
+
+  const changeUnit = (next: Unit) => {
+    setUnit(next);
+    edit({
+      ...draft,
+      warmupMinMinutes: toUnit(draft.warmupMinMinutes, next),
+      warmupMaxMinutes: toUnit(draft.warmupMaxMinutes, next),
+    });
+  };
+
+  const num = (key: keyof SessionConfig) => ({
+    type: 'number' as const,
+    className: NUM_FIELD,
+    value: draft[key] as number,
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
+      edit({ ...draft, [key]: Number(e.target.value) }),
+  });
+
+  return (
+    <div className="mt-5 pt-5 border-t hairline flex flex-wrap items-center gap-x-6 gap-y-4">
+      <label className={FIELD_LABEL}>
+        janela {help && <Help text={HELP.janela} />}
+        <input {...num('windowStart')} />h – <input {...num('windowEnd')} />h
+      </label>
+      <label className={FIELD_LABEL}>
+        resposta {help && <Help text={HELP.resposta} />}
+        <input {...num('replyMinMinutes')} />–<input {...num('replyMaxMinutes')} /> min
+      </label>
+      <label className={FIELD_LABEL} title="espera apos conectar, antes da sessao entrar em conversas">
+        warmup {help && <Help text={HELP.warmup} />}
+        <input {...inUnit('warmupMinMinutes')} />–<input {...inUnit('warmupMaxMinutes')} />
+        <select
+          value={unit}
+          onChange={(e) => changeUnit(e.target.value as Unit)}
+          className="bg-pearl border border-platinum/80 rounded-sharp px-2 py-1 text-2xs uppercase tracking-micro text-onyx focus:border-onyx focus:outline-none"
+        >
+          <option value="min">min</option>
+          <option value="h">horas</option>
+          <option value="d">dias</option>
+        </select>
+      </label>
+      <label className={FIELD_LABEL}>
+        max/dia {help && <Help text={HELP.maxDia} />} <input {...num('maxMessagesPerDay')} />
+      </label>
+      <label className={FIELD_LABEL} title="chance de anexar uma midia da galeria ao fim de uma fala">
+        midia {help && <Help text={HELP.midia} />} <input {...num('mediaChancePercent')} />%
+      </label>
+      <label
+        className={FIELD_LABEL}
+        title="idade minima do chip para anexar foto ou video; 0 libera desde o dia 1"
+      >
+        midia a partir de {help && <Help text={HELP.midiaIdade} />} <input {...num('mediaMinAgeDays')} /> dias
+      </label>
+      <label className={FIELD_LABEL} title="dias ate o limite diario chegar ao teto; 0 desliga a rampa">
+        rampa {help && <Help text={HELP.rampa} />} <input {...num('rampDays')} /> dias
+      </label>
+      <label className={`${FIELD_LABEL} cursor-pointer`}>
+        <input
+          type="checkbox"
+          checked={draft.enabled}
+          onChange={(e) => edit({ ...draft, enabled: e.target.checked })}
+          className="accent-onyx size-3.5"
+        />
+        ativa {help && <Help text={HELP.ativa} />}
+      </label>
+    </div>
+  );
+}
+
+/** Modal com os padroes que toda sessao nova copia ao ser criada. */
+function DefaultsDialog({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const [draft, setDraft] = useState<SessionConfig | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    // dialog nativo: showModal ja traz foco preso, Esc e backdrop
+    if (!ref.current?.open) ref.current?.showModal();
+    api.defaults().then(setDraft).catch((err) => alert(String(err)));
+  }, []);
+
+  const save = async () => {
+    if (!draft) return;
+    setBusy(true);
+    try {
+      await api.updateDefaults(pickConfig(draft));
+      onClose();
+    } catch (err) {
+      alert(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      onClose={onClose}
+      className="surface-card m-auto w-full max-w-3xl overflow-visible p-6 backdrop:bg-onyx/40"
+      aria-labelledby="defaults-title"
+    >
+      <h2 id="defaults-title" className="display text-2xl text-onyx">
+        Configuracoes de nova sessao
+      </h2>
+      <p className="mt-1 text-sm text-smoke">
+        Toda sessao criada a partir de agora comeca com estes valores. As sessoes existentes nao mudam.
+      </p>
+      {draft ? <SessionFields draft={draft} edit={setDraft} help /> : <p className="mt-5 text-sm text-smoke">carregando…</p>}
+      <div className="mt-6 flex justify-end gap-2">
+        <button className="btn-secondary" onClick={onClose}>
+          cancelar
+        </button>
+        <button className="btn-primary" disabled={!draft || busy} onClick={save}>
+          salvar padroes
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 function SessionRow({ session, onChange }: { session: Session; onChange: () => void }) {
   const [draft, setDraft] = useState(session);
-  const [unit, setUnit] = useState<Unit>(pickUnit(session.warmupMinMinutes, session.warmupMaxMinutes));
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => setDraft(session), [session]);
+  // o painel recarrega a cada 10s: com edicao pendente o rascunho fica como esta,
+  // senao o polling (ou uma troca de status) apagaria o que ainda nao foi salvo
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    if (!dirty) setDraft(session);
+  }, [session, dirty]);
+  const edit = (next: Session) => {
+    setDirty(true);
+    setDraft(next);
+  };
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -90,41 +304,6 @@ function SessionRow({ session, onChange }: { session: Session; onChange: () => v
     }
   };
 
-  // o backend guarda minutos; o painel edita inteiros na unidade escolhida
-  const inUnit = (key: 'warmupMinMinutes' | 'warmupMaxMinutes') => ({
-    type: 'number' as const,
-    step: 1,
-    min: 0,
-    className: NUM_FIELD,
-    value: Math.round((draft[key] as number) / UNITS[unit]),
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
-      setDraft({ ...draft, [key]: Math.max(0, Math.round(Number(e.target.value))) * UNITS[unit] }),
-  });
-
-  // trocar a unidade ja arredonda o rascunho: o que aparece e o que sera salvo.
-  // um valor positivo nunca vira zero na conversao — 10 min em "dias" e 1 dia,
-  // nao "sem aquecimento"
-  const toUnit = (minutes: number, next: Unit) => {
-    if (minutes <= 0) return 0;
-    return Math.max(1, Math.round(minutes / UNITS[next])) * UNITS[next];
-  };
-
-  const changeUnit = (next: Unit) => {
-    setUnit(next);
-    setDraft({
-      ...draft,
-      warmupMinMinutes: toUnit(draft.warmupMinMinutes, next),
-      warmupMaxMinutes: toUnit(draft.warmupMaxMinutes, next),
-    });
-  };
-
-  const num = (key: keyof Session) => ({
-    type: 'number' as const,
-    className: NUM_FIELD,
-    value: draft[key] as number,
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) =>
-      setDraft({ ...draft, [key]: Number(e.target.value) }),
-  });
 
   const tone = STATUS_TONE[session.status] ?? STATUS_TONE.STARTING;
 
@@ -149,78 +328,22 @@ function SessionRow({ session, onChange }: { session: Session; onChange: () => v
         </div>
       </div>
 
-      <div className="mt-5 pt-5 border-t hairline flex flex-wrap items-center gap-x-6 gap-y-4">
-        <label className={FIELD_LABEL}>
-          janela
-          <input {...num('windowStart')} />h – <input {...num('windowEnd')} />h
-        </label>
-        <label className={FIELD_LABEL}>
-          resposta
-          <input {...num('replyMinMinutes')} />–<input {...num('replyMaxMinutes')} /> min
-        </label>
-        <label className={FIELD_LABEL} title="espera apos conectar, antes da sessao entrar em conversas">
-          warmup
-          <input {...inUnit('warmupMinMinutes')} />–<input {...inUnit('warmupMaxMinutes')} />
-          <select
-            value={unit}
-            onChange={(e) => changeUnit(e.target.value as Unit)}
-            className="bg-pearl border border-platinum/80 rounded-sharp px-2 py-1 text-2xs uppercase tracking-micro text-onyx focus:border-onyx focus:outline-none"
-          >
-            <option value="min">min</option>
-            <option value="h">horas</option>
-            <option value="d">dias</option>
-          </select>
-        </label>
-        <label className={FIELD_LABEL}>
-          max/dia <input {...num('maxMessagesPerDay')} />
-        </label>
-        <label className={FIELD_LABEL} title="chance de anexar uma midia da galeria ao fim de uma fala">
-          midia <input {...num('mediaChancePercent')} />%
-        </label>
-        <label
-          className={FIELD_LABEL}
-          title="idade minima do chip para anexar foto ou video; 0 libera desde o dia 1"
-        >
-          midia a partir de <input {...num('mediaMinAgeDays')} /> dias
-        </label>
-        <label className={FIELD_LABEL} title="dias ate o limite diario chegar ao teto; 0 desliga a rampa">
-          rampa <input {...num('rampDays')} /> dias
-        </label>
-        <label className={`${FIELD_LABEL} cursor-pointer`}>
-          <input
-            type="checkbox"
-            checked={draft.enabled}
-            onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
-            className="accent-onyx size-3.5"
-          />
-          ativa
-        </label>
-      </div>
+      <SessionFields draft={draft} edit={edit} />
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
         <button
           className="btn-primary"
           disabled={busy}
           onClick={() =>
-            run(() =>
-              api.updateSession(session.id, {
-                enabled: draft.enabled,
-                windowStart: draft.windowStart,
-                windowEnd: draft.windowEnd,
-                replyMinMinutes: draft.replyMinMinutes,
-                replyMaxMinutes: draft.replyMaxMinutes,
-                warmupMinMinutes: draft.warmupMinMinutes,
-                warmupMaxMinutes: draft.warmupMaxMinutes,
-                maxMessagesPerDay: draft.maxMessagesPerDay,
-                mediaChancePercent: draft.mediaChancePercent,
-                rampDays: draft.rampDays,
-                mediaMinAgeDays: draft.mediaMinAgeDays,
-              }),
-            )
+            run(async () => {
+              await api.updateSession(session.id, pickConfig(draft));
+              setDirty(false);
+            })
           }
         >
           salvar
         </button>
+        {dirty && <span className="text-2xs uppercase tracking-micro text-champagne-100">alteracoes nao salvas</span>}
         <button className="btn-secondary" disabled={busy} onClick={() => run(() => api.startSession(session.id))}>
           iniciar
         </button>
@@ -335,6 +458,7 @@ function Painel({ route }: { route: Route }) {
   const [graph, setGraph] = useState<GraphData>({ nodes: [], edges: [] });
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [showDefaults, setShowDefaults] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -371,6 +495,7 @@ function Painel({ route }: { route: Route }) {
 
   return (
     <Shell title="Hermes2" route={route}>
+      {showDefaults && <DefaultsDialog onClose={() => setShowDefaults(false)} />}
       {/* esquerda: controles, grafo e conversas; direita: sessoes. Empilha abaixo de lg */}
       <div className="lg:grid lg:grid-cols-2 lg:gap-x-10 lg:items-start">
         <div className="min-w-0">
@@ -403,6 +528,9 @@ function Painel({ route }: { route: Route }) {
             <button className="btn-secondary" onClick={() => api.rotate().then(load)}>
               forcar rodada
             </button>
+            <button className="btn-secondary" onClick={() => setShowDefaults(true)}>
+              configuracoes
+            </button>
           </div>
 
           <Section title="Quem conversa com quem">
@@ -419,12 +547,13 @@ function Painel({ route }: { route: Route }) {
                     <th className="label-eyebrow text-left px-5 py-3">progresso</th>
                     <th className="label-eyebrow text-left px-5 py-3">status</th>
                     <th className="label-eyebrow text-left px-5 py-3">ultima msg</th>
+                    <th className="label-eyebrow text-left px-5 py-3">proxima msg</th>
                   </tr>
                 </thead>
                 <tbody>
                   {conversations.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-5 py-4 text-smoke">
+                      <td colSpan={6} className="px-5 py-4 text-smoke">
                         Nenhuma conversa ainda.
                       </td>
                     </tr>
@@ -441,6 +570,9 @@ function Painel({ route }: { route: Route }) {
                       <td className="px-5 py-3">{c.status}</td>
                       <td className="px-5 py-3 text-smoke">
                         {c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString('pt-BR') : '—'}
+                      </td>
+                      <td className="px-5 py-3">
+                        <NextMessage next={c.messages[0]} />
                       </td>
                     </tr>
                   ))}

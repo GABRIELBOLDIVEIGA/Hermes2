@@ -1,11 +1,40 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Session, SessionStatus } from '@prisma/client';
+import { Session, SessionDefaults, SessionStatus } from '@prisma/client';
 import { canSendMedia, chipAgeDays, effectiveDailyLimit } from '../common/ramp';
 import { randomInt } from '../common/random';
 import { PrismaService } from '../prisma/prisma.service';
 import { WahaService } from '../waha/waha.service';
 import { CreateSessionDto, UpdateSessionDto } from './session.dto';
+
+/** Campos que o modal de padroes edita e que toda sessao nova copia. */
+const DEFAULT_FIELDS = [
+  'enabled',
+  'windowStart',
+  'windowEnd',
+  'replyMinMinutes',
+  'replyMaxMinutes',
+  'warmupMinMinutes',
+  'warmupMaxMinutes',
+  'maxMessagesPerDay',
+  'mediaChancePercent',
+  'mediaMinAgeDays',
+  'rampDays',
+] as const;
+
+type Ranges = Pick<Session, 'replyMinMinutes' | 'replyMaxMinutes' | 'warmupMinMinutes' | 'warmupMaxMinutes'>;
+
+/** Valida min <= max com o que vem no dto sobre o valor atual. */
+function checkRanges(current: Ranges, dto: UpdateSessionDto) {
+  const replyMin = dto.replyMinMinutes ?? current.replyMinMinutes;
+  const replyMax = dto.replyMaxMinutes ?? current.replyMaxMinutes;
+  if (replyMin > replyMax) throw new BadRequestException('replyMinMinutes deve ser <= replyMaxMinutes');
+
+  const warmupMin = dto.warmupMinMinutes ?? current.warmupMinMinutes;
+  const warmupMax = dto.warmupMaxMinutes ?? current.warmupMaxMinutes;
+  if (warmupMin > warmupMax) throw new BadRequestException('warmupMinMinutes deve ser <= warmupMaxMinutes');
+  return { warmupMin, warmupMax };
+}
 
 @Injectable()
 export class SessionsService {
@@ -36,8 +65,10 @@ export class SessionsService {
     const existing = await this.prisma.session.findUnique({ where: { name: dto.name } });
     if (existing) throw new BadRequestException('Ja existe uma sessao com esse nome');
 
+    const { id: _, ...defaults } = await this.getDefaults();
     const session = await this.prisma.session.create({
       data: {
+        ...defaults,
         name: dto.name,
         label: dto.label,
         timezone: this.config.get<string>('DEFAULT_TIMEZONE', 'America/Sao_Paulo'),
@@ -53,13 +84,7 @@ export class SessionsService {
   async update(id: string, dto: UpdateSessionDto): Promise<Session> {
     const current = await this.get(id);
 
-    const replyMin = dto.replyMinMinutes ?? current.replyMinMinutes;
-    const replyMax = dto.replyMaxMinutes ?? current.replyMaxMinutes;
-    if (replyMin > replyMax) throw new BadRequestException('replyMinMinutes deve ser <= replyMaxMinutes');
-
-    const warmupMin = dto.warmupMinMinutes ?? current.warmupMinMinutes;
-    const warmupMax = dto.warmupMaxMinutes ?? current.warmupMaxMinutes;
-    if (warmupMin > warmupMax) throw new BadRequestException('warmupMinMinutes deve ser <= warmupMaxMinutes');
+    const { warmupMin, warmupMax } = checkRanges(current, dto);
 
     // mudou o aquecimento de quem ainda esta aquecendo: refaz o prazo a partir da conexao
     const changed = warmupMin !== current.warmupMinMinutes || warmupMax !== current.warmupMaxMinutes;
@@ -70,6 +95,18 @@ export class SessionsService {
         : undefined;
 
     return this.prisma.session.update({ where: { id }, data: { ...dto, warmupUntil } });
+  }
+
+  /** Linha unica de padroes; nasce com os defaults do schema na primeira leitura. */
+  getDefaults(): Promise<SessionDefaults> {
+    return this.prisma.sessionDefaults.upsert({ where: { id: 1 }, create: { id: 1 }, update: {} });
+  }
+
+  async updateDefaults(dto: UpdateSessionDto): Promise<SessionDefaults> {
+    checkRanges(await this.getDefaults(), dto);
+    // o dto de sessao tem campos que nao sao padrao (label, timezone...): so passa os do modal
+    const data = Object.fromEntries(DEFAULT_FIELDS.filter((k) => dto[k] !== undefined).map((k) => [k, dto[k]])) as Partial<SessionDefaults>;
+    return this.prisma.sessionDefaults.update({ where: { id: 1 }, data });
   }
 
   async start(id: string) {
