@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put } from '@nestjs/common';
 import { CreateSessionDto, UpdateSessionDto } from './session.dto';
 import { SessionsService } from './sessions.service';
 
@@ -19,6 +19,17 @@ export class SessionsController {
   @Post('sync')
   sync() {
     return this.sessions.syncFromWaha();
+  }
+
+  // antes de ':id', senao "defaults" seria lido como id de sessao
+  @Get('defaults')
+  defaults() {
+    return this.sessions.getDefaults();
+  }
+
+  @Put('defaults')
+  updateDefaults(@Body() dto: UpdateSessionDto) {
+    return this.sessions.updateDefaults(dto);
   }
 
   @Get(':id')

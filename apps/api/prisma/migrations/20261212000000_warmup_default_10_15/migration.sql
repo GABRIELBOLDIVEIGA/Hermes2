@@ -1,0 +1,2 @@
+ALTER TABLE `Session` ALTER COLUMN `warmupMinMinutes` SET DEFAULT 10;
+ALTER TABLE `Session` ALTER COLUMN `warmupMaxMinutes` SET DEFAULT 15;

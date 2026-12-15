@@ -47,9 +47,9 @@ model Session {
   replyMinMinutes Int        @default(1)
   replyMaxMinutes Int        @default(60)
 
-  // 1 a 2 dias: um numero recem-pareado nao entra em conversa no mesmo minuto
-  warmupMinMinutes Int       @default(1440)
-  warmupMaxMinutes Int       @default(2880)
+  // espera apos conectar, antes de entrar em conversas
+  warmupMinMinutes Int       @default(10)
+  warmupMaxMinutes Int       @default(15)
   warmupUntil      DateTime?
   connectedAt      DateTime?
   // primeira conexao de todas: e daqui que sai a idade do chip. Nunca e
@@ -155,4 +155,21 @@ model IgnoredMessage {
   createdAt   DateTime @default(now())
 
   @@index([createdAt])
+}
+
+// padroes que toda sessao nova copia ao ser criada; linha unica (id = 1),
+// editada pelo modal de configuracoes do painel
+model SessionDefaults {
+  id                 Int     @id @default(1)
+  enabled            Boolean @default(true)
+  windowStart        Int     @default(7)
+  windowEnd          Int     @default(21)
+  replyMinMinutes    Int     @default(1)
+  replyMaxMinutes    Int     @default(60)
+  warmupMinMinutes   Int     @default(10)
+  warmupMaxMinutes   Int     @default(15)
+  maxMessagesPerDay  Int     @default(60)
+  mediaChancePercent Int     @default(15)
+  mediaMinAgeDays    Int     @default(3)
+  rampDays           Int     @default(21)
 }

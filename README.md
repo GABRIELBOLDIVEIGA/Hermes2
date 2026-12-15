@@ -26,7 +26,7 @@ WAHA --webhook--> WebhookService --> ConversationsService.scheduleNextTurn
 | Só responde a outras sessões | `webhook.service.ts` → `handleMessage` |
 | Janela de envio padrão 07h–21h (por sessão, com timezone) | `common/time-window.ts` |
 | Atraso de resposta 1–60 min, configurável por sessão | `conversations.service.ts` → `computeSendAt` |
-| Espera de 10–25 min após conectar, nos dois sentidos | `markConnected` + `isEligible` |
+| Espera de 10–15 min (padrão, configurável) após conectar, nos dois sentidos | `markConnected` + `isEligible` |
 | Pares aleatórios rotativos a cada 5 min | `pairing.scheduler.ts` |
 | Até 5 conversas por sessão, envios nunca sobrepostos | `presence-lock.service.ts` |
 | Sem "digitando…" e sem recibo de leitura | removidos de `waha.service.ts` |
@@ -108,7 +108,7 @@ docker exec hermes2-mysql mysql -uroot -proot -e "GRANT ALL PRIVILEGES ON *.* TO
 1. **criar sessão** com um nome (`chip-01`) — o backend registra o webhook no WAHA.
 2. **QR code** → ler no WhatsApp do chip.
 3. Ao conectar, o WAHA manda `session.status: WORKING`; o sistema grava o número
-   da sessão e inicia o aquecimento de 10–25 min.
+   da sessão e inicia o aquecimento de 10–15 min.
 4. Com ≥ 2 sessões prontas, o scheduler abre conversas sozinho. `forçar rodada`
    dispara na hora (respeitando janela e aquecimento).
 

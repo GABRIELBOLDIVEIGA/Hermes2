@@ -34,7 +34,7 @@ services:
   # WAHA proprio do Hermes2 — separado do hermes_waha (3010), com sessoes,
   # volume e chave de API independentes.
   waha:
-    image: devlikeapro/waha:latest
+    image: devlikeapro/waha:latest-2026.11.1
     container_name: hermes2-waha
     restart: unless-stopped
     ports: ['127.0.0.1:3012:3000']

@@ -20,9 +20,9 @@ export class UpdateSessionDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1440) replyMinMinutes?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1440) replyMaxMinutes?: number;
 
-  // ate 30 dias: para um chip novo, aquecer por minutos nao e aquecer
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(43_200) warmupMinMinutes?: number;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(43_200) warmupMaxMinutes?: number;
+  // qualquer duracao em minutos; o teto e so o do INTEGER do banco
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(2_147_483_647) warmupMinMinutes?: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(2_147_483_647) warmupMaxMinutes?: number;
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000) maxMessagesPerDay?: number;
 
